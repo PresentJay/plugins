@@ -4,7 +4,7 @@ import { Cancelled, shield } from "../cdp/cancel.ts";
 import { BrowseError, CdpError, ConnectionLost, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
 import { flag } from "../metrics.ts";
-import { appTabMap } from "../state/apptabs.ts";
+import { appCall, appTabMap, ControlRefused } from "../state/apptabs.ts";
 import { type Element, type Page } from "../state/page.ts";
 import { type TabRow } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
@@ -75,14 +75,82 @@ export async function closeTab(ctx: Ctx, which: string | undefined, options: { d
   return new Result({ closed: tab, targetId }, `✓ Tab [${tab}] closed`);
 }
 
+export const TAB_FLAGS = { "--label": "value", "--show": "bool", "--background": "bool", "--profile": "value", "--lean": "bool", "--instant-motion": "bool", "--tab": "value", "--foreground": "bool", "--fresh": "bool" } as const;
+
+const CLONE_ONLY = ["tab", "foreground", "fresh"];
+const CLONE_WAIT_MS = 3000;
+const CLONE_POLL_MS = 100;
+
+export function cloneParams(options: Record<string, unknown>, session: string): Record<string, unknown> {
+  const params: Record<string, unknown> = { background: options["foreground"] !== true, preserveState: options["fresh"] !== true, session };
+  const tab = options["tab"];
+  if (typeof tab === "string" && tab !== "") params["tab"] = tab;
+  return params;
+}
+
+export function cloneSession(key: string): string {
+  return `cli-${key.replace(/[^A-Za-z0-9._-]/gu, "-")}`.slice(0, 64);
+}
+
+export function cloneRefusal(error: unknown): BrowseError | null {
+  if (!(error instanceof ControlRefused)) return null;
+  if (error.code === "unknown_method") return new BrowseError("This Ardia can't clone a tab yet; update Ardia", null, "tab_clone_unsupported");
+  if (error.code === "no_window") return new BrowseError(`${error.message} Private tabs are never cloned.`, null, "tab_gone");
+  return new BrowseError(error.message, null, "tab_clone_refused");
+}
+
+async function sourceAppTab(ctx: Ctx, which: string | undefined): Promise<string | undefined> {
+  if (which === undefined || which.startsWith("tab-")) return which;
+  const state = ctx.state;
+  await state.refreshTargets();
+  const targetId = await state.findTab(which);
+  const app = (await appTabMap(state)).get(targetId);
+  if (!app) throw new BrowseError(`Ardia doesn't list tab [${state.tabId(targetId)}], so it can't be cloned`, null, "tab_gone");
+  return app;
+}
+
+async function cloneTab(ctx: Ctx, options: Record<string, unknown>): Promise<Result> {
+  const state = ctx.state;
+  const tab = await sourceAppTab(ctx, options["tab"] as string | undefined);
+  const params = cloneParams({ ...options, tab }, cloneSession(state.config.key || state.session));
+  let reply: Record<string, unknown>;
+  try {
+    reply = (await appCall(state, "tabs.clone", params)) as Record<string, unknown>;
+  } catch (error) {
+    throw cloneRefusal(error) ?? error;
+  }
+  const clone = String(reply["tabId"] ?? "");
+  let targetId: string | null = null;
+  const deadline = performance.now() + CLONE_WAIT_MS;
+  while (targetId === null && performance.now() < deadline) {
+    await state.refreshTargets();
+    for (const [target, app] of await appTabMap(state)) if (app === clone) targetId = target;
+    if (targetId === null) await new Promise((resolve) => setTimeout(resolve, CLONE_POLL_MS));
+  }
+  if (targetId !== null) {
+    state.tabOpened(targetId);
+    state.current = targetId;
+    state.attached = null;
+    if (state.pinTab) state.pinnedTarget = targetId;
+  }
+  flag("tab_cloned", true);
+  const data = { ...reply, targetId, sessionTab: targetId === null ? null : state.tabId(targetId) };
+  const kept = reply["preserved"] === true ? "with its history, session storage and scroll" : "as a fresh load";
+  const where = reply["background"] === false ? "" : " in the background";
+  return new Result(data, `✓ Cloned ${String(reply["sourceTabId"])} into ${clone}${where}, ${kept}\n  ${String(reply["url"] ?? "")}`);
+}
+
 export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
-  const [options, args] = parse(argv, { "--label": "value", "--show": "bool", "--background": "bool", "--profile": "value", "--lean": "bool", "--instant-motion": "bool" });
+  const [options, args] = parse(argv, TAB_FLAGS);
   const action = args[0] ?? "list";
   const profile = (options["profile"] as string | undefined) ?? null;
   if (profile === "") throw new Usage(PROFILE_NEEDS_NAME);
   if (profile !== null && action !== "new") throw new Usage("tab --profile only applies to `tab new`");
   if (action !== "new" && (options["lean"] || options["instant_motion"])) {
     throw new Usage("--lean and --instant-motion only apply to `tab new`");
+  }
+  if (action !== "clone" && CLONE_ONLY.some((key) => options[key] !== undefined)) {
+    throw new Usage("--tab, --foreground and --fresh only apply to `tab clone`");
   }
   const state = ctx.state;
   await state.connect();
@@ -151,6 +219,7 @@ export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
       throw error;
     }
   }
+  if (action === "clone") return cloneTab(ctx, options);
   if (action === "close") return closeTab(ctx, args[1]);
   let targetId: string;
   if (action === "active") {
