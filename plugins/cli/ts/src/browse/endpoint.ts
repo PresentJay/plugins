@@ -16,6 +16,7 @@ import { isSpace, strip } from "../util/space.ts";
 import { codePoints } from "../util/codepoints.ts";
 import { reprText } from "../util/repr.ts";
 import { decimalValue } from "../util/unicode.ts";
+import { type StartupWatch, SYSTEM_WATCH, whileStarting } from "../startup.ts";
 
 export { CONTROL_FILE, controlFilePath };
 const BROWSER_PATH = /^\/devtools\/browser\/[0-9A-Za-z-]{1,128}\n?$/;
@@ -34,6 +35,8 @@ const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK, O_DIRECTORY } = fs.constants;
 export class EndpointError extends Error {
   override readonly name = "EndpointError";
 }
+
+export class ControlMissing extends EndpointError {}
 
 export type Endpoint = {
   readonly ws: string;
@@ -240,7 +243,7 @@ export function readControlFile(file: string, signal: (pid: number, sig: 0) => u
     fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") throw new EndpointError(missingControl(label));
+    if (code === "ENOENT") throw new ControlMissing(missingControl(label));
     const errno = -((error as NodeJS.ErrnoException).errno ?? 0);
     const reason = code === "ELOOP" ? "is a symbolic link" : strerror(errno);
     throw new EndpointError(`${NOT_REACHABLE} (${label} ${reason})`);
@@ -364,7 +367,7 @@ export async function fromControl(
       return endpointOf(record, record.port, record.token, used.socket ?? candidates.find((candidate) => !others.has(candidate)) ?? null);
     }
     if (error instanceof NotConnected && candidates.every((candidate) => socketProblem(candidate) === "missing")) {
-      throw new EndpointError(`${missingControl(SOCKET_FILE)} (${redact(error.message)})`);
+      throw new ControlMissing(`${missingControl(SOCKET_FILE)} (${redact(error.message)})`);
     }
     if (error.code === "refused") throw new EndpointError(`Ardia didn't let this program control it (${redact(error.message)})`);
     throw new EndpointError(`${NOT_REACHABLE} (${redact(error.message)})`);
@@ -400,7 +403,7 @@ export function envEndpoint(env: NodeJS.ProcessEnv = process.env): EnvEndpoint |
   return null;
 }
 
-export async function resolve(config: EndpointConfig, signal: AbortSignal | null = currentSignal()): Promise<Endpoint> {
+export async function resolve(config: EndpointConfig, signal: AbortSignal | null = currentSignal(), watch: StartupWatch = SYSTEM_WATCH): Promise<Endpoint> {
   checkCancelled(signal);
   const ws = setting(config.ws);
   if (ws !== null) return fromWs(ws, "--ws");
@@ -408,7 +411,11 @@ export async function resolve(config: EndpointConfig, signal: AbortSignal | null
   const fromEnv = envEndpoint();
   if (fromEnv !== null) return fromEnv.kind === "ws" ? fromWs(fromEnv.url, fromEnv.source) : fromPort(fromEnv.port, fromEnv.source, signal);
   const named = namedDataRoot(setting(config.data_dir) ?? undefined);
-  const found = await fromControl(controlFilePath(named ?? installedDataDir(), LINUX, named !== undefined), signal, undefined, undefined, named);
+  const found = await whileStarting(
+    () => fromControl(controlFilePath(named ?? installedDataDir(), LINUX, named !== undefined), signal, undefined, undefined, named),
+    (error) => error instanceof ControlMissing && !signal?.aborted,
+    watch,
+  );
   checkCancelled(signal);
   return found;
 }

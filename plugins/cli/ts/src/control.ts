@@ -1,6 +1,7 @@
 import { lstatSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
-import { browserRunning } from "./browser-process.ts";
+import { type BrowserSeen, browserSeen } from "./browser-process.ts";
+import { type StartupWatch, starting, SYSTEM_WATCH, whileStarting } from "./startup.ts";
 import { peerUid } from "./libc.ts";
 import { Connection, type EventLine, Stop } from "./connection.ts";
 import { dumps, field, object, same, type Value } from "./json.ts";
@@ -33,7 +34,7 @@ const EPERM = 1;
 const EACCES = 13;
 
 export type Failure =
-  | { kind: "unreachable"; message: string; sent: boolean }
+  | { kind: "unreachable"; message: string; sent: boolean; missing?: true }
   | { kind: "incompatible"; message: string }
   | { kind: "invalid"; message: string }
   | { kind: "method"; code: string; message: string }
@@ -96,10 +97,18 @@ export function socketFile(dataDir: string | undefined): string {
   return socketFiles(dataDir)[0];
 }
 
-export function missingControl(name: string, running = browserRunning()): string {
-  if (!running) return NOT_REACHABLE;
+export const STILL_STARTING = "Ardia is still starting and hasn't opened its control connection yet; run the command again in a few seconds.";
+
+export function missingControl(name: string, seen: BrowserSeen = browserSeen()): string {
+  if (!seen.running) return NOT_REACHABLE;
+  if (starting(seen)) return STILL_STARTING;
   const missing = name === SOCKET_FILE ? "no control socket was found" : `${name} is missing`;
-  return `Ardia is running, but ${missing} for this data directory. Enable Settings › Plugins › Command Line. On Ardia 0.2.50, also check Settings › Advanced › Let programs control Ardia. Check the data directory and its permissions if both are enabled.`;
+  const settings = `Ardia is running, but ${missing} for this data directory. Enable Settings › Plugins › Command Line. On Ardia 0.2.50, also check Settings › Advanced › Let programs control Ardia. Check the data directory and its permissions if both are enabled.`;
+  return seen.uptime === null ? `${settings} If Ardia started in the last few seconds, run the command again first.` : settings;
+}
+
+export function controlMissing(error: unknown): boolean {
+  return error instanceof ControlFailure && error.failure.kind === "unreachable" && error.failure.missing === true;
 }
 
 function socketMissing(path: string, candidates: readonly string[]): ControlFailure {
@@ -114,7 +123,7 @@ function socketMissing(path: string, candidates: readonly string[]): ControlFail
   } catch (error) {
     if (errnoOf(error) === EACCES) detail += ", permission denied checking ArdiaControl.json";
   }
-  return new ControlFailure({ kind: "unreachable", message: `${missingControl(SOCKET_FILE)} (${detail})`, sent: false });
+  return new ControlFailure({ kind: "unreachable", message: `${missingControl(SOCKET_FILE)} (${detail})`, sent: false, missing: true });
 }
 
 export function missingSocketDetail(path: string): string {
@@ -318,15 +327,20 @@ export class Session {
   }
 }
 
-export async function withSession<T>(dataDir: string | undefined, work: (session: Session) => Promise<T>, wait: HelloWait = HELLO_WAIT): Promise<T> {
+export async function withSession<T>(dataDir: string | undefined, work: (session: Session) => Promise<T>, wait: HelloWait = HELLO_WAIT, watch: StartupWatch = SYSTEM_WATCH): Promise<T> {
   const candidates = socketFiles(dataDir);
-  const { path, socket } = await firstAccepting(
-    candidates,
-    async (path) => {
-      checkSocket(path, candidates);
-      return { path, socket: await connectSocket(path, CONNECT_TIMEOUT, candidates) };
-    },
-    (error) => error instanceof ControlFailure && error.failure.kind === "unreachable",
+  const { path, socket } = await whileStarting(
+    () =>
+      firstAccepting(
+        candidates,
+        async (path) => {
+          checkSocket(path, candidates);
+          return { path, socket: await connectSocket(path, CONNECT_TIMEOUT, candidates) };
+        },
+        (error) => error instanceof ControlFailure && error.failure.kind === "unreachable",
+      ),
+    controlMissing,
+    watch,
   );
   const name = baseName(path);
   const subscription = interruptSubscription();

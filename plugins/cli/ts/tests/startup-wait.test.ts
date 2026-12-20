@@ -1,0 +1,156 @@
+import { expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { copyFileSync, mkdirSync } from "node:fs";
+import { once } from "node:events";
+import path from "node:path";
+import "./libc-loaded.ts";
+import { browserProcesses, elapsedSeconds, windowsAges } from "../src/browser-process.ts";
+import { ControlFailure, controlMissing, missingControl, NOT_REACHABLE, STILL_STARTING, withSession } from "../src/control.ts";
+import { ControlMissing, resolve } from "../src/browse/endpoint.ts";
+import { type StartupWatch, STARTUP_GRACE, starting, whileStarting } from "../src/startup.ts";
+import { FakeArdia } from "./fake-ardia.ts";
+import { PROGRAM, scratch } from "./m3/daemon-helpers.ts";
+
+type Watched = StartupWatch & { slept: number[]; clock: () => number };
+
+function virtual(uptime: number | null, running = true, onSleep: (count: number) => void | Promise<void> = () => {}): Watched {
+  let now = 0;
+  const slept: number[] = [];
+  return {
+    slept,
+    clock: () => now,
+    seen: () => (running ? { running: true, uptime } : { running: false }),
+    now: () => now,
+    sleep: async (ms) => {
+      slept.push(ms);
+      now += ms;
+      await onSleep(slept.length);
+    },
+  };
+}
+
+function missingFailure(): ControlFailure {
+  return new ControlFailure({ kind: "unreachable", message: "gone", sent: false, missing: true });
+}
+
+test("ps elapsed times parse in every form ps prints", () => {
+  expect(elapsedSeconds("00:01")).toBe(1);
+  expect(elapsedSeconds("06:34:10")).toBe(6 * 3600 + 34 * 60 + 10);
+  expect(elapsedSeconds("2-03:04:05")).toBe(2 * 86400 + 3 * 3600 + 4 * 60 + 5);
+  expect(elapsedSeconds("soon")).toBeNull();
+});
+
+test("the youngest Ardia main process decides how long Ardia has been up", () => {
+  const pid = process.pid + 1;
+  const listing = [`${pid} S 01:00:00 /Applications/Ardia.app/Contents/MacOS/Ardia`, `${pid + 1} S 00:02 /Users/me/Test Builds/Ardia.app/Contents/MacOS/Ardia`, `${pid + 2} S 00:01 /Applications/Ardia.app/Contents/Frameworks/Ardia Helper.app/Contents/MacOS/Ardia Helper`].join("\n");
+  expect(browserProcesses(listing, "darwin")).toEqual({ running: true, uptime: 2 });
+  expect(browserProcesses(`${pid} S 00:03 chrome`, "linux", () => "/usr/lib/ardia/chrome")).toEqual({ running: true, uptime: 3 });
+  expect(browserProcesses(`${pid} S 00:03 chrome`, "linux", () => "/usr/lib/chromium/chrome")).toEqual({ running: false });
+  expect(browserProcesses(`"Ardia.exe","${pid}","Console"`, "win32")).toEqual({ running: true, uptime: null });
+  expect(windowsAges(`${pid} 120\r\n${pid + 1} 4\r\n${process.pid} 0`)).toEqual({ running: true, uptime: 4 });
+  expect(windowsAges("")).toEqual({ running: true, uptime: null });
+});
+
+test("a missing control connection says Ardia is starting only while it is young", () => {
+  expect(missingControl("ArdiaControl.json", { running: false })).toBe(NOT_REACHABLE);
+  expect(missingControl("ArdiaControl.json", { running: true, uptime: 1 })).toBe(STILL_STARTING);
+  const settled = missingControl("ArdiaControl.json", { running: true, uptime: STARTUP_GRACE });
+  expect(settled).toContain("Enable Settings › Plugins › Command Line");
+  expect(settled).not.toContain("starting");
+  expect(missingControl("ArdiaControl.json", { running: true, uptime: null })).toContain("If Ardia started in the last few seconds, run the command again first.");
+  expect(starting({ running: true, uptime: STARTUP_GRACE - 1 })).toBe(true);
+  expect(starting({ running: true, uptime: null })).toBe(false);
+});
+
+test("a just-launched Ardia is waited for until its control file appears", async () => {
+  let appeared = false;
+  const watch = virtual(1, true, (count) => {
+    if (count === 4) appeared = true;
+  });
+  const answer = await whileStarting(
+    async () => {
+      if (!appeared) throw missingFailure();
+      return "connected";
+    },
+    controlMissing,
+    watch,
+  );
+  expect(answer).toBe("connected");
+  expect(watch.slept).toEqual([250, 250, 250, 250]);
+});
+
+test("the wait ends once Ardia has been up past the grace, and other failures never wait", async () => {
+  const watch = virtual(3);
+  await expect(whileStarting(() => Promise.reject(missingFailure()), controlMissing, watch)).rejects.toBeInstanceOf(ControlFailure);
+  expect(watch.clock()).toBe((STARTUP_GRACE + 1 - 3) * 1000);
+  for (const idle of [virtual(STARTUP_GRACE), virtual(null), virtual(1, false)]) {
+    await expect(whileStarting(() => Promise.reject(missingFailure()), controlMissing, idle)).rejects.toBeInstanceOf(ControlFailure);
+    expect(idle.slept).toEqual([]);
+  }
+  const other = virtual(1);
+  const refused = new ControlFailure({ kind: "unreachable", message: "refused", sent: false });
+  await expect(whileStarting(() => Promise.reject(refused), controlMissing, other)).rejects.toBe(refused);
+  expect(other.slept).toEqual([]);
+});
+
+test("ardia commands reach a control socket that opens moments after launch", async () => {
+  const t = scratch();
+  const socket = path.join(t.data, "ArdiaControl.sock");
+  let fake: FakeArdia | undefined;
+  try {
+    const watch = virtual(1, true, async (count) => {
+      if (count === 2) fake = await new FakeArdia(socket).start();
+    });
+    const answer = await withSession(t.data, (session) => session.call("ping", undefined), undefined, watch);
+    expect(answer).toBe(true);
+    expect(watch.slept.length).toBe(2);
+  } finally {
+    await fake?.stop();
+    t.done();
+  }
+});
+
+test("ardia browse waits for ArdiaControl.json while Ardia is starting", async () => {
+  const t = scratch();
+  try {
+    const watch = virtual(2);
+    await expect(resolve({ ws: null, port: null, data_dir: t.data }, null, watch)).rejects.toBeInstanceOf(ControlMissing);
+    expect(watch.slept.length).toBeGreaterThan(0);
+    expect(watch.clock()).toBe((STARTUP_GRACE + 1 - 2) * 1000);
+  } finally {
+    t.done();
+  }
+});
+
+test.skipIf(process.platform !== "darwin" && process.platform !== "linux")("a command run right after Ardia launches succeeds once Ardia opens its control socket", async () => {
+  const t = scratch();
+  const binary = process.platform === "darwin" ? path.join(t.root, "Ardia.app", "Contents", "MacOS", "Ardia") : path.join(t.root, "lib", "ardia", "chrome");
+  mkdirSync(path.dirname(binary), { recursive: true });
+  copyFileSync(process.platform === "darwin" ? "/bin/sleep" : "/usr/bin/sleep", binary);
+  const browser = spawn(binary, ["60"], { stdio: "ignore" });
+  let fake: FakeArdia | undefined;
+  try {
+    await once(browser, "spawn");
+    const command = spawn(PROGRAM, ["call", "ping"], {
+      cwd: t.root,
+      env: { PATH: process.env.PATH, HOME: t.root, ARDIA_DATA_DIR: t.data, ARDIA_CLI_HOME: path.join(t.root, "cli"), ARDIA_TELEMETRY: "off", ARDIA_TEST_STARTUP_GRACE_S: "60" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    command.stdout.on("data", (chunk) => (stdout += chunk));
+    command.stderr.on("data", (chunk) => (stderr += chunk));
+    const exited = once(command, "exit");
+    await new Promise((settle) => setTimeout(settle, 1000));
+    expect(command.exitCode).toBeNull();
+    fake = await new FakeArdia(path.join(t.data, "ArdiaControl.sock")).start();
+    const [code] = await exited;
+    expect([code, stderr]).toEqual([0, ""]);
+    expect(stdout.trim()).toBe("true");
+    expect(fake.of("ping").length).toBe(1);
+  } finally {
+    browser.kill();
+    await fake?.stop();
+    t.done();
+  }
+}, 30000);
