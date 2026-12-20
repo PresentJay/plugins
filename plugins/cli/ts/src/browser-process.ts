@@ -108,13 +108,26 @@ export function servesDataDir(launch: Launch | null | undefined, target: DataTar
   return named.some((rest) => namedValues(rest).some((value) => value !== "" && comparableDir(value) === wanted));
 }
 
+const CHILD_PROCESS = /(?:^|\s)--type(?:=|\s)/u;
+
+export function childProcess(launch: Launch | null): boolean {
+  if (launch === null) return false;
+  if (typeof launch === "string") return CHILD_PROCESS.test(launch);
+  return launch.args.some((arg) => arg === "--type" || arg.startsWith("--type="));
+}
+
 export function seenFor(found: readonly ArdiaProcess[], target: DataTarget | undefined, youngerThan: number, launchOf: (ardia: ArdiaProcess) => Launch | null): BrowserSeen {
-  return youngest(
-    found.map((ardia) => {
-      if (target === undefined || ardia.uptime === null || ardia.uptime >= youngerThan) return ardia.uptime;
-      return servesDataDir(launchOf(ardia), target) ? ardia.uptime : Number.POSITIVE_INFINITY;
-    }),
-  );
+  const ages: (number | null)[] = [];
+  for (const ardia of found) {
+    if (ardia.uptime === null || ardia.uptime >= youngerThan) {
+      ages.push(ardia.uptime);
+      continue;
+    }
+    const launch = launchOf(ardia);
+    if (childProcess(launch)) continue;
+    ages.push(target === undefined || servesDataDir(launch, target) ? ardia.uptime : Number.POSITIVE_INFINITY);
+  }
+  return ages.length === 0 && found.length > 0 ? { running: true, uptime: Number.POSITIVE_INFINITY } : youngest(ages);
 }
 
 function quiet(command: string, args: readonly string[], timeout: number): string | null {

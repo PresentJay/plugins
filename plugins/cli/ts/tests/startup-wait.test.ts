@@ -127,6 +127,28 @@ test("on Linux a data dir with a space matches only itself, never a shorter path
   expect(servesDataDir(exactLaunch("/usr/lib/ardia/chrome\0--data-dir\0", ""), installed)).toBe(true);
 });
 
+test("a new Chromium child process never makes a long-running Ardia look freshly launched", () => {
+  const installed = { root: "/home/me/.config/ardia", isDefault: true };
+  const linux = new Map([
+    [1, exactLaunch("/usr/lib/ardia/chrome\0--no-sandbox\0", "HOME=/home/me\0")],
+    [2, exactLaunch("/usr/lib/ardia/chrome\0--type=renderer\0--renderer-client-id=7\0", "HOME=/home/me\0")],
+    [3, exactLaunch("/usr/lib/ardia/chrome\0--type\0gpu-process\0", "HOME=/home/me\0")],
+  ]);
+  const linuxLaunch = (ardia: { pid: number }) => linux.get(ardia.pid) ?? null;
+  const mainAndChildren = [{ pid: 1, uptime: 3600 }, { pid: 2, uptime: 1 }, { pid: 3, uptime: 2 }];
+  expect(seenFor(mainAndChildren, installed, STARTUP_GRACE, linuxLaunch)).toEqual({ running: true, uptime: 3600 });
+  expect(seenFor(mainAndChildren, undefined, STARTUP_GRACE, linuxLaunch)).toEqual({ running: true, uptime: 3600 });
+  expect(seenFor([{ pid: 1, uptime: 1 }, { pid: 2, uptime: 1 }], installed, STARTUP_GRACE, linuxLaunch)).toEqual({ running: true, uptime: 1 });
+  expect(seenFor([{ pid: 2, uptime: 1 }], installed, STARTUP_GRACE, linuxLaunch)).toEqual({ running: true, uptime: Number.POSITIVE_INFINITY });
+  const text = new Map([
+    [1, "/Applications/Ardia.app/Contents/MacOS/Ardia HOME=/Users/me"],
+    [2, "/Applications/Ardia.app/Contents/MacOS/Ardia --type renderer HOME=/Users/me"],
+  ]);
+  expect(seenFor([{ pid: 1, uptime: 3600 }, { pid: 2, uptime: 1 }], installed, STARTUP_GRACE, (ardia) => text.get(ardia.pid) ?? null)).toEqual({ running: true, uptime: 3600 });
+  const windows = windowsProcesses('41 3600 "C:\\Program Files\\Ardia\\Ardia.exe"\r\n42 1 "C:\\Program Files\\Ardia\\Ardia.exe" --type=renderer --lang=en-US', 1);
+  expect(seenFor(windows, installed, STARTUP_GRACE, (ardia) => ardia.launch ?? null)).toEqual({ running: true, uptime: 3600 });
+});
+
 test("a just-launched Ardia is waited for until its control file appears", async () => {
   let appeared = false;
   const watch = virtual(1, true, (count) => {
