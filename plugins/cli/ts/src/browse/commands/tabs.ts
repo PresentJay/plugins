@@ -1,7 +1,7 @@
 import { quote } from "../../json.ts";
 import { type Browser } from "../cdp/browser.ts";
 import { Cancelled, shield } from "../cdp/cancel.ts";
-import { BrowseError, CdpError, ConnectionLost, Usage } from "../daemon-errors.ts";
+import { BrowseError, CdpError, ConnectionLost, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
 import { flag } from "../metrics.ts";
 import { appCall, appTabMap, ControlRefused } from "../state/apptabs.ts";
@@ -92,27 +92,70 @@ export function cloneSession(key: string): string {
   return `cli-${key.replace(/[^A-Za-z0-9._-]/gu, "-")}`.slice(0, 64);
 }
 
+const UNKNOWN_AFTER_SENDING = ["timeout", "too_long", "bad_reply", "unreachable"];
+
 export function cloneRefusal(error: unknown): BrowseError | null {
   if (!(error instanceof ControlRefused)) return null;
   if (error.code === "unknown_method") return new BrowseError("This Ardia can't clone a tab yet; update Ardia", null, "tab_clone_unsupported");
   if (error.code === "no_window") return new BrowseError(`${error.message} Private tabs are never cloned.`, null, "tab_gone");
+  if (UNKNOWN_AFTER_SENDING.includes(error.code)) return new OutcomeUnknown("`tab clone`", error.message);
+  if (error.code === "not_connected" || error.code === "unsafe") return null;
   return new BrowseError(error.message, null, "tab_clone_refused");
 }
 
+export function directAppTab(which: string | undefined, labels: ReadonlyMap<string, string>): boolean {
+  return which === undefined || (which.startsWith("tab-") && !labels.has(which));
+}
+
 async function sourceAppTab(ctx: Ctx, which: string | undefined): Promise<string | undefined> {
-  if (which === undefined || which.startsWith("tab-")) return which;
   const state = ctx.state;
+  if (directAppTab(which, state.labels)) return which;
   await state.refreshTargets();
-  const targetId = await state.findTab(which);
+  const targetId = await state.findTab(which as string);
   const app = (await appTabMap(state)).get(targetId);
   if (!app) throw new BrowseError(`Ardia doesn't list tab [${state.tabId(targetId)}], so it can't be cloned`, null, "tab_gone");
   return app;
 }
 
+async function pairedTarget(ctx: Ctx, clone: string): Promise<string | null> {
+  const state = ctx.state;
+  const deadline = performance.now() + CLONE_WAIT_MS;
+  while (performance.now() < deadline) {
+    await state.refreshTargets();
+    for (const [target, app] of await appTabMap(state).catch(() => new Map<string, string>())) if (app === clone) return target;
+    await new Promise((resolve) => setTimeout(resolve, CLONE_POLL_MS));
+  }
+  return null;
+}
+
+function ownCopy(ctx: Ctx, targetId: string, clone: string): void {
+  const state = ctx.state;
+  state.noteTabCreated(targetId);
+  state.opened.add(targetId);
+  state.created.add(targetId);
+  state.registry.noteOpened(state.instance, targetId);
+  state.appTabs.set(targetId, clone);
+  state.tabOpened(targetId);
+  state.tabId(targetId);
+  state.current = targetId;
+  state.attached = null;
+  if (state.pinTab) state.pinnedTarget = targetId;
+}
+
+async function dropUnpairedCopy(ctx: Ctx, clone: string, session: string): Promise<string> {
+  try {
+    const answer = (await appCall(ctx.state, "tabs.closeClone", { tab: clone, session })) as Record<string, unknown>;
+    return answer["closed"] === true ? "so the copy was closed" : `and the copy ${clone} is still open`;
+  } catch (error) {
+    return `and closing the copy ${clone} failed (${error instanceof Error ? error.message : String(error)})`;
+  }
+}
+
 async function cloneTab(ctx: Ctx, options: Record<string, unknown>): Promise<Result> {
   const state = ctx.state;
   const tab = await sourceAppTab(ctx, options["tab"] as string | undefined);
-  const params = cloneParams({ ...options, tab }, cloneSession(state.config.key || state.session));
+  const session = cloneSession(state.config.key || state.session);
+  const params = cloneParams({ ...options, tab }, session);
   let reply: Record<string, unknown>;
   try {
     reply = (await appCall(state, "tabs.clone", params)) as Record<string, unknown>;
@@ -120,24 +163,18 @@ async function cloneTab(ctx: Ctx, options: Record<string, unknown>): Promise<Res
     throw cloneRefusal(error) ?? error;
   }
   const clone = String(reply["tabId"] ?? "");
-  let targetId: string | null = null;
-  const deadline = performance.now() + CLONE_WAIT_MS;
-  while (targetId === null && performance.now() < deadline) {
-    await state.refreshTargets();
-    for (const [target, app] of await appTabMap(state)) if (app === clone) targetId = target;
-    if (targetId === null) await new Promise((resolve) => setTimeout(resolve, CLONE_POLL_MS));
+  const targetId = clone === "" ? null : await pairedTarget(ctx, clone);
+  if (targetId === null) {
+    flag("tab_clone_unpaired", true);
+    const dropped = clone === "" ? "and Ardia named no copy" : await dropUnpairedCopy(ctx, clone, session);
+    throw new BrowseError(`Ardia cloned ${String(reply["sourceTabId"])}, but this session couldn't reach the copy's page within ${CLONE_WAIT_MS / 1000}s, ${dropped}; the session stays on its current tab`, null, "tab_clone_unpaired");
   }
-  if (targetId !== null) {
-    state.tabOpened(targetId);
-    state.current = targetId;
-    state.attached = null;
-    if (state.pinTab) state.pinnedTarget = targetId;
-  }
+  ownCopy(ctx, targetId, clone);
   flag("tab_cloned", true);
-  const data = { ...reply, targetId, sessionTab: targetId === null ? null : state.tabId(targetId) };
+  const data = { ...reply, targetId, sessionTab: state.tabId(targetId) };
   const kept = reply["preserved"] === true ? "with its history, session storage and scroll" : "as a fresh load";
   const where = reply["background"] === false ? "" : " in the background";
-  return new Result(data, `✓ Cloned ${String(reply["sourceTabId"])} into ${clone}${where}, ${kept}\n  ${String(reply["url"] ?? "")}`);
+  return new Result(data, `✓ Cloned ${String(reply["sourceTabId"])} into [${state.tabId(targetId)}] ${clone}${where}, ${kept}\n  ${String(reply["url"] ?? "")}`);
 }
 
 export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
