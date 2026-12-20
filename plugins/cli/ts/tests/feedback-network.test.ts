@@ -180,7 +180,7 @@ test("an attachment swapped for a FIFO after it was checked is refused, not wait
   fs.writeFileSync(attached, "a line\n");
   const [server, port] = await serve((socket) => {
     fs.rmSync(attached);
-    spawnSync("mkfifo", [attached]);
+    spawnSync("mkfifo", [attached], { timeout: 10_000 });
     const body = "{\"id\": \"FB-TEST3\", \"upload_token\": \"token-abcdefgh\"}";
     socket.end(`HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\nConnection: close\r\n\r\n${body}`);
   });
