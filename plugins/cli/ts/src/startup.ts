@@ -4,7 +4,9 @@ export const STARTUP_GRACE = 15;
 const UPTIME_RESOLUTION = 1;
 const POLL_MS = 250;
 
-export type StartupWatch = { seen: () => BrowserSeen; now: () => number; sleep: (ms: number) => Promise<void> };
+export type SeenProbe = () => BrowserSeen;
+
+export type StartupWatch = { seen: SeenProbe; now: () => number; sleep: (ms: number) => Promise<void> };
 
 export const SYSTEM_WATCH: StartupWatch = {
   seen: browserSeen,
@@ -21,16 +23,27 @@ export function starting(seen: BrowserSeen, grace: number = startupGrace()): see
   return seen.running && seen.uptime !== null && seen.uptime < grace;
 }
 
-export async function whileStarting<T>(attempt: () => Promise<T>, missing: (error: unknown) => boolean, watch: StartupWatch = SYSTEM_WATCH): Promise<T> {
+export function probedOnce(watch: StartupWatch): SeenProbe {
+  let first: { seen: BrowserSeen; at: number } | undefined;
+  return () => {
+    first ??= { seen: watch.seen(), at: watch.now() };
+    const { seen, at } = first;
+    if (!seen.running || seen.uptime === null) return seen;
+    return { running: true, uptime: seen.uptime + (watch.now() - at) / 1000 };
+  };
+}
+
+export async function whileStarting<T>(attempt: (seen: SeenProbe) => Promise<T>, missing: (error: unknown) => boolean, watch: StartupWatch = SYSTEM_WATCH): Promise<T> {
+  const seenNow = probedOnce(watch);
   let deadline: number | undefined;
   for (;;) {
     try {
-      return await attempt();
+      return await attempt(seenNow);
     } catch (error) {
       if (!missing(error)) throw error;
       if (deadline === undefined) {
         const grace = startupGrace();
-        const seen = watch.seen();
+        const seen = seenNow();
         if (!starting(seen, grace)) throw error;
         deadline = watch.now() + (grace + UPTIME_RESOLUTION - seen.uptime) * 1000;
       }

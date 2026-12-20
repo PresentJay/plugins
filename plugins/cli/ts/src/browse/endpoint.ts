@@ -16,7 +16,8 @@ import { isSpace, strip } from "../util/space.ts";
 import { codePoints } from "../util/codepoints.ts";
 import { reprText } from "../util/repr.ts";
 import { decimalValue } from "../util/unicode.ts";
-import { type StartupWatch, SYSTEM_WATCH, whileStarting } from "../startup.ts";
+import { type SeenProbe, type StartupWatch, SYSTEM_WATCH, whileStarting } from "../startup.ts";
+import { browserSeen } from "../browser-process.ts";
 
 export { CONTROL_FILE, controlFilePath };
 const BROWSER_PATH = /^\/devtools\/browser\/[0-9A-Za-z-]{1,128}\n?$/;
@@ -236,14 +237,14 @@ export type ControlRecord = {
   readonly served?: string;
 };
 
-export function readControlFile(file: string, signal: (pid: number, sig: 0) => unknown = (target, sig) => process.kill(target, sig), probeSocket = true, named?: string): ControlRecord {
+export function readControlFile(file: string, signal: (pid: number, sig: 0) => unknown = (target, sig) => process.kill(target, sig), probeSocket = true, named?: string, seen: SeenProbe = browserSeen): ControlRecord {
   const label = file.slice(file.lastIndexOf("/") + 1);
   let fd: number;
   try {
     fd = fs.openSync(file, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
-    if (code === "ENOENT") throw new ControlMissing(missingControl(label));
+    if (code === "ENOENT") throw new ControlMissing(missingControl(label, seen()));
     const errno = -((error as NodeJS.ErrnoException).errno ?? 0);
     const reason = code === "ELOOP" ? "is a symbolic link" : strerror(errno);
     throw new EndpointError(`${NOT_REACHABLE} (${label} ${reason})`);
@@ -334,8 +335,9 @@ export async function fromControl(
   call: EndpointCall = askSocket,
   pids?: (pid: number, sig: 0) => unknown,
   named?: string,
+  seen: SeenProbe = browserSeen,
 ): Promise<Endpoint> {
-  let record = readControlFile(file, pids, true, named);
+  let record = readControlFile(file, pids, true, named, seen);
   const candidates = record.served === undefined ? announcePaths(file, LINUX, named) : ([record.served] as const);
   const servedBy = Number(record.pid);
   const others = new Set<string>();
@@ -367,7 +369,7 @@ export async function fromControl(
       return endpointOf(record, record.port, record.token, used.socket ?? candidates.find((candidate) => !others.has(candidate)) ?? null);
     }
     if (error instanceof NotConnected && candidates.every((candidate) => socketProblem(candidate) === "missing")) {
-      throw new ControlMissing(`${missingControl(SOCKET_FILE)} (${redact(error.message)})`);
+      throw new ControlMissing(`${missingControl(SOCKET_FILE, seen())} (${redact(error.message)})`);
     }
     if (error.code === "refused") throw new EndpointError(`Ardia didn't let this program control it (${redact(error.message)})`);
     throw new EndpointError(`${NOT_REACHABLE} (${redact(error.message)})`);
@@ -377,7 +379,7 @@ export async function fromControl(
     const granted = grantedEndpoint(answer);
     const sameServer = (seen: ControlRecord) => seen.generation === granted.generation && seen.port === granted.port;
     if (!sameServer(record)) {
-      record = readControlFile(file, pids, true, named);
+      record = readControlFile(file, pids, true, named, seen);
       if (!sameServer(record)) throw new EndpointError(`${NOT_REACHABLE} (Ardia restarted its DevTools connection while this command connected; run it again)`);
     }
     return endpointOf(record, granted.port, granted.token, granter);
@@ -412,9 +414,9 @@ export async function resolve(config: EndpointConfig, signal: AbortSignal | null
   if (fromEnv !== null) return fromEnv.kind === "ws" ? fromWs(fromEnv.url, fromEnv.source) : fromPort(fromEnv.port, fromEnv.source, signal);
   const named = namedDataRoot(setting(config.data_dir) ?? undefined);
   const found = await whileStarting(
-    () => {
+    (seen) => {
       checkCancelled(signal);
-      return fromControl(controlFilePath(named ?? installedDataDir(), LINUX, named !== undefined), signal, undefined, undefined, named);
+      return fromControl(controlFilePath(named ?? installedDataDir(), LINUX, named !== undefined), signal, undefined, undefined, named, seen);
     },
     (error) => error instanceof ControlMissing,
     watch,

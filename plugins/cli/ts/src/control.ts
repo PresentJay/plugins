@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { type BrowserSeen, browserSeen } from "./browser-process.ts";
-import { type StartupWatch, starting, SYSTEM_WATCH, whileStarting } from "./startup.ts";
+import { type SeenProbe, type StartupWatch, starting, SYSTEM_WATCH, whileStarting } from "./startup.ts";
 import { peerUid } from "./libc.ts";
 import { Connection, type EventLine, Stop } from "./connection.ts";
 import { dumps, field, object, same, type Value } from "./json.ts";
@@ -111,7 +111,7 @@ export function controlMissing(error: unknown): boolean {
   return error instanceof ControlFailure && error.failure.kind === "unreachable" && error.failure.missing === true;
 }
 
-function socketMissing(path: string, candidates: readonly string[]): ControlFailure {
+function socketMissing(path: string, candidates: readonly string[], seen: SeenProbe): ControlFailure {
   const folder = path.slice(0, path.lastIndexOf("/")) || "/";
   let detail = missingSocketDetail(path);
   try {
@@ -123,7 +123,7 @@ function socketMissing(path: string, candidates: readonly string[]): ControlFail
   } catch (error) {
     if (errnoOf(error) === EACCES) detail += ", permission denied checking ArdiaControl.json";
   }
-  return new ControlFailure({ kind: "unreachable", message: `${missingControl(SOCKET_FILE)} (${detail})`, sent: false, missing: true });
+  return new ControlFailure({ kind: "unreachable", message: `${missingControl(SOCKET_FILE, seen())} (${detail})`, sent: false, missing: true });
 }
 
 export function missingSocketDetail(path: string): string {
@@ -151,7 +151,7 @@ function seconds(value: number): string {
   return String(value);
 }
 
-export function checkSocket(path: string, candidates: readonly string[] = [path]): void {
+export function checkSocket(path: string, candidates: readonly string[] = [path], seen: SeenProbe = browserSeen): void {
   const size = Buffer.byteLength(path);
   const limit = LINUX ? LINUX_SUN_PATH_MAX : SUN_PATH_MAX;
   if (size > limit) {
@@ -167,14 +167,14 @@ export function checkSocket(path: string, candidates: readonly string[] = [path]
     info = lstatSync(path);
   } catch (error) {
     const errno = errnoOf(error);
-    if (errno === ENOENT || errno === ENOTDIR) throw socketMissing(path, candidates);
+    if (errno === ENOENT || errno === ENOTDIR) throw socketMissing(path, candidates, seen);
     throw unreachable(socketRefusal(path, errno));
   }
   if (!info.isSocket()) throw unreachable(`${name} isn't a socket`);
   if (info.uid !== uid()) throw unreachable(`${name} belongs to another user`);
 }
 
-function connectSocket(path: string, timeout: number, candidates: readonly string[]): Promise<Socket> {
+function connectSocket(path: string, timeout: number, candidates: readonly string[], seen: SeenProbe): Promise<Socket> {
   const name = baseName(path);
   return new Promise((resolve, reject) => {
     const socket = createConnection({ path, allowHalfOpen: true });
@@ -192,7 +192,7 @@ function connectSocket(path: string, timeout: number, candidates: readonly strin
       const errno = errnoOf(error);
       socket.destroy();
       if (errno === ECONNREFUSED) reject(unreachable(`nothing accepts on ${path}`));
-      else reject(errno === ENOENT ? socketMissing(path, candidates) : unreachable(socketRefusal(path, errno)));
+      else reject(errno === ENOENT ? socketMissing(path, candidates, seen) : unreachable(socketRefusal(path, errno)));
     });
   });
 }
@@ -330,13 +330,13 @@ export class Session {
 export async function withSession<T>(dataDir: string | undefined, work: (session: Session) => Promise<T>, wait: HelloWait = HELLO_WAIT, watch: StartupWatch = SYSTEM_WATCH): Promise<T> {
   const candidates = socketFiles(dataDir);
   const { path, socket } = await whileStarting(
-    () => {
+    (seen) => {
       if (interrupted()) throw new ControlFailure({ kind: "interrupted" });
       return firstAccepting(
         candidates,
         async (path) => {
-          checkSocket(path, candidates);
-          return { path, socket: await connectSocket(path, CONNECT_TIMEOUT, candidates) };
+          checkSocket(path, candidates, seen);
+          return { path, socket: await connectSocket(path, CONNECT_TIMEOUT, candidates, seen) };
         },
         (error) => error instanceof ControlFailure && error.failure.kind === "unreachable",
       );
