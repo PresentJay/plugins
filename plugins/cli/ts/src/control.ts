@@ -330,15 +330,17 @@ export class Session {
 export async function withSession<T>(dataDir: string | undefined, work: (session: Session) => Promise<T>, wait: HelloWait = HELLO_WAIT, watch: StartupWatch = SYSTEM_WATCH): Promise<T> {
   const candidates = socketFiles(dataDir);
   const { path, socket } = await whileStarting(
-    () =>
-      firstAccepting(
+    () => {
+      if (interrupted()) throw new ControlFailure({ kind: "interrupted" });
+      return firstAccepting(
         candidates,
         async (path) => {
           checkSocket(path, candidates);
           return { path, socket: await connectSocket(path, CONNECT_TIMEOUT, candidates) };
         },
         (error) => error instanceof ControlFailure && error.failure.kind === "unreachable",
-      ),
+      );
+    },
     controlMissing,
     watch,
   );
