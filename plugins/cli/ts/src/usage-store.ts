@@ -85,16 +85,44 @@ function sentReports(state: JsonObject): Value[] {
   return Array.isArray(value) ? value : [];
 }
 
-export function takeFeedbackSlot(home: string, digest: string, limit: number, windowS: number, at: number): string {
+const SENDING = "sending";
+
+function stillSending(entry: JsonObject, at: number, sendingS: number): boolean {
+  const pid = entry.get(SENDING);
+  if (pid === undefined) return true;
+  const owner = Number(numberOf(pid));
+  if (!Number.isInteger(owner) || owner <= 0 || at - numberOf(entry.get("at")) >= sendingS) return false;
+  try {
+    process.kill(owner, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+export function takeFeedbackSlot(home: string, digest: string, limit: number, windowS: number, at: number, sendingS: number = windowS): string {
   const result = locked(home, (state) => {
-    const sent = sentReports(state).filter((entry) => entry instanceof Map && at - numberOf(entry.get("at")) < windowS) as JsonObject[];
+    const sent = sentReports(state).filter(
+      (entry) => entry instanceof Map && at - numberOf(entry.get("at")) < windowS && stillSending(entry, at, sendingS),
+    ) as JsonObject[];
     state.set("feedback", sent);
-    if (sent.some((entry) => entry.get("digest") === digest)) return "duplicate";
+    const same = sent.find((entry) => entry.get("digest") === digest);
+    if (same !== undefined) return same.has(SENDING) ? "sending" : "duplicate";
     if (sent.length >= limit) return "limited";
-    sent.push(new Map<string, Value>([["at", new Float(at)], ["digest", digest]]));
+    sent.push(new Map<string, Value>([["at", new Float(at)], ["digest", digest], [SENDING, BigInt(process.pid)]]));
     return "ok";
   });
   return result ?? "busy";
+}
+
+export function confirmFeedbackSlot(home: string, digest: string): void {
+  try {
+    locked(home, (state) => {
+      for (const entry of sentReports(state)) {
+        if (entry instanceof Map && entry.get("digest") === digest) entry.delete(SENDING);
+      }
+    });
+  } catch {}
 }
 
 export function releaseFeedbackSlot(home: string, digest: string): void {

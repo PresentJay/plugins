@@ -68,3 +68,64 @@ for (const [name, behaviour] of [
     }
   });
 }
+
+function waitFor(check: () => boolean, ms: number): Promise<void> {
+  const until = Date.now() + ms;
+  return new Promise((resolve, reject) => {
+    const tick = () => (check() ? resolve() : Date.now() > until ? reject(new Error("timed out")) : setTimeout(tick, 20));
+    tick();
+  });
+}
+
+test("a report whose ardia died while uploading is sent again, not called a duplicate", async () => {
+  const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ardia-feedback-")));
+  fs.mkdirSync(path.join(home, "data"));
+  const attached = path.join(home, "notify-lines.log");
+  fs.writeFileSync(attached, "inotify churn\n".repeat(64));
+  let uploads = 0;
+  let completed = 0;
+  let stalled = true;
+  const [server, port] = await serve((socket, request) => {
+    const line = request.slice(0, request.indexOf("\r\n"));
+    const answer = (status: string, body: string) =>
+      socket.end(`HTTP/1.1 ${status}\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: close\r\n\r\n${body}`);
+    if (line.startsWith("PUT ")) {
+      uploads += 1;
+      if (stalled) return;
+      const length = Number(/content-length: (\d+)/i.exec(request)?.[1] ?? -1);
+      assert.equal(length, fs.statSync(attached).size);
+      return answer("200 OK", "{}");
+    }
+    if (line.includes("/complete")) {
+      completed += 1;
+      return answer("200 OK", "{\"name\": \"a tester\"}");
+    }
+    return answer("201 Created", "{\"id\": \"FB-TEST1\", \"upload_token\": \"token-abcdefgh\"}");
+  });
+  const run = () =>
+    spawn(PROGRAM, ["feedback", "--kind", "slow", "--title", "watcher churns a core", "--attach", attached, "the cpu stays busy"], {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { PATH: "/usr/bin:/bin", HOME: home, ARDIA_CLI_HOME: path.join(home, "cli"), ARDIA_DATA_DIR: path.join(home, "data"), ARDIA_FEEDBACK_URL: `http://127.0.0.1:${port}` },
+    });
+  try {
+    const first = run();
+    await waitFor(() => uploads === 1, 10_000);
+    first.kill("SIGKILL");
+    await new Promise((resolve) => first.on("exit", resolve));
+    assert.equal(completed, 0);
+    stalled = false;
+    const second = run();
+    let out = "";
+    second.stdout?.on("data", (chunk) => (out += chunk));
+    const status = await new Promise<number | null>((resolve) => second.on("exit", resolve));
+    assert.equal(status, 0, out);
+    assert.match(out, /^Sent\. Reference FB-TEST1\./);
+    assert.equal(completed, 1);
+    const kept = slots(home) as Record<string, unknown>[];
+    assert.equal(kept.length, 1);
+    assert.equal("sending" in (kept[0] ?? {}), false);
+  } finally {
+    server.close();
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
