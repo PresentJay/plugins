@@ -3,7 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import path from "node:path";
 import "./libc-loaded.ts";
-import { browserProcesses, elapsedSeconds, seenFor, servesDataDir, windowsProcesses } from "../src/browser-process.ts";
+import { browserProcesses, elapsedSeconds, exactLaunch, seenFor, servesDataDir, windowsProcesses } from "../src/browser-process.ts";
 import { checkSocket, ControlFailure, controlMissing, missingControl, NOT_REACHABLE, STILL_STARTING, withSession } from "../src/control.ts";
 import { ControlMissing, resolve } from "../src/browse/endpoint.ts";
 import { Cancelled } from "../src/browse/cdp/cancel.ts";
@@ -107,6 +107,24 @@ test("a data dir named with trailing or doubled separators still matches the com
   expect(servesDataDir('"C:\\Program Files\\Ardia\\Ardia.exe" --data-dir "C:\\profile\\"', windows)).toBe(true);
   expect(servesDataDir('"C:\\Program Files\\Ardia\\Ardia.exe" --data-dir=C:\\profile', { root: "C:\\profile\\", isDefault: false })).toBe(true);
   expect(servesDataDir('"C:\\Program Files\\Ardia\\Ardia.exe" --data-dir C:\\profile2\\', windows)).toBe(false);
+});
+
+test("on Linux a data dir with a space matches only itself, never a shorter path, because /proc keeps argument boundaries", () => {
+  const profile = { root: "/tmp/profile", isDefault: false };
+  const two = { root: "/tmp/profile two", isDefault: false };
+  const installed = { root: "/home/me/.config/ardia", isDefault: true };
+  const flagged = exactLaunch("/usr/lib/ardia/chrome\0--data-dir\0/tmp/profile two\0", "HOME=/home/me\0PATH=/usr/bin\0");
+  const assigned = exactLaunch("/usr/lib/ardia/chrome\0--data-dir=/tmp/profile two/\0", "HOME=/home/me\0");
+  const fromEnv = exactLaunch("/usr/lib/ardia/chrome\0--no-sandbox\0", "HOME=/home/me\0ARDIA_DATA_DIR=/tmp/profile two\0");
+  for (const launch of [flagged, assigned, fromEnv]) {
+    expect(servesDataDir(launch, profile)).toBe(false);
+    expect(servesDataDir(launch, two)).toBe(true);
+    expect(servesDataDir(launch, installed)).toBe(false);
+  }
+  const unnamed = exactLaunch("/usr/lib/ardia/chrome\0--no-sandbox\0", "HOME=/home/me\0");
+  expect(servesDataDir(unnamed, installed)).toBe(true);
+  expect(servesDataDir(unnamed, profile)).toBe(false);
+  expect(servesDataDir(exactLaunch("/usr/lib/ardia/chrome\0--data-dir\0", ""), installed)).toBe(true);
 });
 
 test("a just-launched Ardia is waited for until its control file appears", async () => {

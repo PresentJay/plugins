@@ -6,7 +6,11 @@ export type BrowserSeen = { running: false } | { running: true; uptime: number |
 
 export type DataTarget = { readonly root: string; readonly isDefault: boolean };
 
-export type ArdiaProcess = { readonly pid: number; readonly uptime: number | null; readonly launch?: string | null };
+export type ExactLaunch = { readonly args: readonly string[]; readonly env: readonly string[] };
+
+export type Launch = string | ExactLaunch;
+
+export type ArdiaProcess = { readonly pid: number; readonly uptime: number | null; readonly launch?: Launch | null };
 
 export function elapsedSeconds(text: string): number | null {
   const match = /^(?:(?:(\d+)-)?(\d+):)?(\d+):(\d+)$/u.exec(text);
@@ -77,15 +81,34 @@ function namedValues(rest: string): string[] {
   return values;
 }
 
-export function servesDataDir(launch: string | null | undefined, target: DataTarget): boolean {
+export function exactLaunch(cmdline: string, environ: string): ExactLaunch {
+  const entries = (text: string) => text.split("\0").filter((entry) => entry !== "");
+  return { args: entries(cmdline), env: entries(environ) };
+}
+
+function exactDataDirs(launch: ExactLaunch): string[] {
+  const named: string[] = [];
+  launch.args.forEach((arg, at) => {
+    if (arg === "--data-dir" && at + 1 < launch.args.length) named.push(launch.args[at + 1] as string);
+    else if (arg.startsWith("--data-dir=")) named.push(arg.slice("--data-dir=".length));
+  });
+  for (const entry of launch.env) if (entry.startsWith("ARDIA_DATA_DIR=")) named.push(entry.slice("ARDIA_DATA_DIR=".length));
+  return named;
+}
+
+export function servesDataDir(launch: Launch | null | undefined, target: DataTarget): boolean {
   if (launch === null || launch === undefined) return target.isDefault;
+  const wanted = comparableDir(target.root);
+  if (typeof launch !== "string") {
+    const named = exactDataDirs(launch);
+    return named.length === 0 ? target.isDefault : named.some((value) => value !== "" && comparableDir(value) === wanted);
+  }
   const named = [...launch.matchAll(NAMES_DATA_DIR)].map((found) => launch.slice(found.index + found[0].length));
   if (named.length === 0) return target.isDefault;
-  const wanted = comparableDir(target.root);
   return named.some((rest) => namedValues(rest).some((value) => value !== "" && comparableDir(value) === wanted));
 }
 
-export function seenFor(found: readonly ArdiaProcess[], target: DataTarget | undefined, youngerThan: number, launchOf: (ardia: ArdiaProcess) => string | null): BrowserSeen {
+export function seenFor(found: readonly ArdiaProcess[], target: DataTarget | undefined, youngerThan: number, launchOf: (ardia: ArdiaProcess) => Launch | null): BrowserSeen {
   return youngest(
     found.map((ardia) => {
       if (target === undefined || ardia.uptime === null || ardia.uptime >= youngerThan) return ardia.uptime;
@@ -99,11 +122,12 @@ function quiet(command: string, args: readonly string[], timeout: number): strin
   return result.status === 0 ? result.stdout : null;
 }
 
-function launchLine(ardia: ArdiaProcess): string | null {
+function launchLine(ardia: ArdiaProcess): Launch | null {
   if (ardia.launch !== undefined) return ardia.launch;
   try {
     if (process.platform === "linux") {
-      return ["cmdline", "environ"].map((part) => readFileSync(`/proc/${ardia.pid}/${part}`, "utf8").replaceAll("\0", " ")).join(" ");
+      const read = (part: string) => readFileSync(`/proc/${ardia.pid}/${part}`, "utf8");
+      return exactLaunch(read("cmdline"), read("environ"));
     }
     return quiet("/bin/ps", ["-E", "-ww", "-o", "command=", "-p", String(ardia.pid)], 500)?.trim() ?? null;
   } catch {
