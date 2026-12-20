@@ -7,6 +7,7 @@ import "./libc-loaded.ts";
 import { browserProcesses, elapsedSeconds, windowsAges } from "../src/browser-process.ts";
 import { ControlFailure, controlMissing, missingControl, NOT_REACHABLE, STILL_STARTING, withSession } from "../src/control.ts";
 import { ControlMissing, resolve } from "../src/browse/endpoint.ts";
+import { Cancelled } from "../src/browse/cdp/cancel.ts";
 import { type StartupWatch, STARTUP_GRACE, starting, whileStarting } from "../src/startup.ts";
 import { FakeArdia } from "./fake-ardia.ts";
 import { PROGRAM, scratch } from "./m3/daemon-helpers.ts";
@@ -117,6 +118,21 @@ test("ardia browse waits for ArdiaControl.json while Ardia is starting", async (
     await expect(resolve({ ws: null, port: null, data_dir: t.data }, null, watch)).rejects.toBeInstanceOf(ControlMissing);
     expect(watch.slept.length).toBeGreaterThan(0);
     expect(watch.clock()).toBe((STARTUP_GRACE + 1 - 2) * 1000);
+  } finally {
+    t.done();
+  }
+});
+
+test("cancelling ardia browse while it waits for a starting Ardia ends in Cancelled, not an unreachable browser", async () => {
+  const t = scratch();
+  const controller = new AbortController();
+  try {
+    const watch = virtual(2, true, (count) => {
+      if (count === 2) controller.abort();
+    });
+    const failure = await resolve({ ws: null, port: null, data_dir: t.data }, controller.signal, watch).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Cancelled);
+    expect(watch.slept.length).toBe(2);
   } finally {
     t.done();
   }

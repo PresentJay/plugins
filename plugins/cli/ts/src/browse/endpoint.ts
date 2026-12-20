@@ -412,8 +412,11 @@ export async function resolve(config: EndpointConfig, signal: AbortSignal | null
   if (fromEnv !== null) return fromEnv.kind === "ws" ? fromWs(fromEnv.url, fromEnv.source) : fromPort(fromEnv.port, fromEnv.source, signal);
   const named = namedDataRoot(setting(config.data_dir) ?? undefined);
   const found = await whileStarting(
-    () => fromControl(controlFilePath(named ?? installedDataDir(), LINUX, named !== undefined), signal, undefined, undefined, named),
-    (error) => error instanceof ControlMissing && !signal?.aborted,
+    () => {
+      checkCancelled(signal);
+      return fromControl(controlFilePath(named ?? installedDataDir(), LINUX, named !== undefined), signal, undefined, undefined, named);
+    },
+    (error) => error instanceof ControlMissing,
     watch,
   );
   checkCancelled(signal);
