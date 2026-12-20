@@ -420,6 +420,7 @@ export async function resolve(config: EndpointConfig, signal: AbortSignal | null
     },
     (error) => error instanceof ControlMissing,
     watch,
+    { root: named ?? installedDataDir(), isDefault: named === undefined },
   );
   checkCancelled(signal);
   return found;

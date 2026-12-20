@@ -2459,8 +2459,10 @@ CLI read the file again once, then refuse.
 It connects to `ws://127.0.0.1:P<browser>?token=<token>`; every CDP call goes over that one browser socket
 (flattened sessions), so it always carries the token. A missing, stale or unsafe file or a refused connection exits 2.
 If the socket or control file is missing, the CLI checks for a running Ardia process and how long it has run (`ps`
-`etime` on macOS and Linux, `Get-Process` start time on Windows). An Ardia started less than 15 s ago is still
-starting: `ardia browse` and the socket commands wait, polling every 250 ms, until the file or socket appears or Ardia
+`etime` on macOS and Linux, `Win32_Process` creation time on Windows). An Ardia started less than 15 s ago on the
+same data directory is still starting. A young Ardia counts only when its `--data-dir` or `ARDIA_DATA_DIR` names that
+directory, or names none and the command targets the installed one (`ps -E` on macOS, `/proc/<pid>/cmdline` and
+`environ` on Linux, the command line on Windows), so launching a second instance elsewhere never holds a command up: `ardia browse` and the socket commands wait, polling every 250 ms, until the file or socket appears or Ardia
 has run for 15 s (ardia#12618), and a command that can't wait says "Ardia is still starting… run the command again in
 a few seconds". Past that, it names the missing endpoint in the selected data directory. Enable Settings › Plugins ›
 Command Line. On 0.2.50 also check Settings › Advanced › Let programs control Ardia. When the process's age is unknown

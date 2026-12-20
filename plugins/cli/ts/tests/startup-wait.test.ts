@@ -1,16 +1,16 @@
 import { expect, test } from "bun:test";
-import { spawn } from "node:child_process";
-import { copyFileSync, mkdirSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import path from "node:path";
 import "./libc-loaded.ts";
-import { browserProcesses, elapsedSeconds, windowsAges } from "../src/browser-process.ts";
+import { browserProcesses, elapsedSeconds, seenFor, servesDataDir, windowsProcesses } from "../src/browser-process.ts";
 import { ControlFailure, controlMissing, missingControl, NOT_REACHABLE, STILL_STARTING, withSession } from "../src/control.ts";
 import { ControlMissing, resolve } from "../src/browse/endpoint.ts";
 import { Cancelled } from "../src/browse/cdp/cancel.ts";
 import { type StartupWatch, STARTUP_GRACE, starting, whileStarting } from "../src/startup.ts";
 import { FakeArdia } from "./fake-ardia.ts";
 import { PROGRAM, scratch } from "./m3/daemon-helpers.ts";
+import { youngArdia } from "./young-ardia.ts";
 
 type Watched = StartupWatch & { slept: number[]; clock: () => number };
 
@@ -48,8 +48,39 @@ test("the youngest Ardia main process decides how long Ardia has been up", () =>
   expect(browserProcesses(`${pid} S 00:03 chrome`, "linux", () => "/usr/lib/ardia/chrome")).toEqual({ running: true, uptime: 3 });
   expect(browserProcesses(`${pid} S 00:03 chrome`, "linux", () => "/usr/lib/chromium/chrome")).toEqual({ running: false });
   expect(browserProcesses(`"Ardia.exe","${pid}","Console"`, "win32")).toEqual({ running: true, uptime: null });
-  expect(windowsAges(`${pid} 120\r\n${pid + 1} 4\r\n${process.pid} 0`)).toEqual({ running: true, uptime: 4 });
-  expect(windowsAges("")).toEqual({ running: true, uptime: null });
+  const windows = windowsProcesses(`${pid} 120 "C:\\Program Files\\Ardia\\Ardia.exe"\r\n${pid + 1} 4\r\n${process.pid} 0`);
+  expect(windows).toEqual([
+    { pid, uptime: 120, launch: '"C:\\Program Files\\Ardia\\Ardia.exe"' },
+    { pid: pid + 1, uptime: 4, launch: null },
+  ]);
+});
+
+test("only a young Ardia that opens the command's data dir counts as starting", () => {
+  const scratchDir = { root: "/tmp/my dir/data", isDefault: false };
+  const installed = { root: "/Users/me/Library/Application Support/com.ardia.browser", isDefault: true };
+  expect(servesDataDir("/A.app/Contents/MacOS/Ardia --data-dir /tmp/my dir/data", scratchDir)).toBe(true);
+  expect(servesDataDir("/A.app/Contents/MacOS/Ardia --data-dir=/tmp/my dir/data --background", scratchDir)).toBe(true);
+  expect(servesDataDir("/A.app/Contents/MacOS/Ardia HOME=/Users/me ARDIA_DATA_DIR=/tmp/my dir/data", scratchDir)).toBe(true);
+  expect(servesDataDir('"C:\\Ardia\\Ardia.exe" --data-dir "/tmp/my dir/data"', scratchDir)).toBe(true);
+  expect(servesDataDir("/A.app/Contents/MacOS/Ardia --data-dir /tmp/my dir/data2", scratchDir)).toBe(false);
+  expect(servesDataDir("/A.app/Contents/MacOS/Ardia ARDIA_DATA_DIR=/tmp/other", scratchDir)).toBe(false);
+  expect(servesDataDir("/A.app/Contents/MacOS/Ardia HOME=/Users/me", scratchDir)).toBe(false);
+  expect(servesDataDir("/A.app/Contents/MacOS/Ardia HOME=/Users/me", installed)).toBe(true);
+  expect(servesDataDir("/A.app/Contents/MacOS/Ardia ARDIA_DATA_DIR=/tmp/other", installed)).toBe(false);
+  expect(servesDataDir(null, installed)).toBe(true);
+  expect(servesDataDir(null, scratchDir)).toBe(false);
+  const launches = new Map([
+    [1, "/A.app/Contents/MacOS/Ardia --data-dir /tmp/elsewhere"],
+    [2, "/A.app/Contents/MacOS/Ardia --data-dir /tmp/my dir/data"],
+    [3, "/A.app/Contents/MacOS/Ardia"],
+  ]);
+  const launchOf = (ardia: { pid: number }) => launches.get(ardia.pid) ?? null;
+  const elsewhereYoung = [{ pid: 1, uptime: 2 }, { pid: 3, uptime: 7200 }];
+  expect(seenFor(elsewhereYoung, scratchDir, STARTUP_GRACE, launchOf)).toEqual({ running: true, uptime: 7200 });
+  expect(seenFor([{ pid: 1, uptime: 2 }], scratchDir, STARTUP_GRACE, launchOf)).toEqual({ running: true, uptime: Number.POSITIVE_INFINITY });
+  expect(seenFor([{ pid: 1, uptime: 2 }, { pid: 2, uptime: 5 }], scratchDir, STARTUP_GRACE, launchOf)).toEqual({ running: true, uptime: 5 });
+  expect(seenFor([{ pid: 3, uptime: 1 }], installed, STARTUP_GRACE, launchOf)).toEqual({ running: true, uptime: 1 });
+  expect(seenFor(elsewhereYoung, undefined, STARTUP_GRACE, launchOf)).toEqual({ running: true, uptime: 2 });
 });
 
 test("a missing control connection says Ardia is starting only while it is young", () => {
@@ -140,13 +171,9 @@ test("cancelling ardia browse while it waits for a starting Ardia ends in Cancel
 
 test.skipIf(process.platform !== "darwin" && process.platform !== "linux")("a command run right after Ardia launches succeeds once Ardia opens its control socket", async () => {
   const t = scratch();
-  const binary = process.platform === "darwin" ? path.join(t.root, "Ardia.app", "Contents", "MacOS", "Ardia") : path.join(t.root, "lib", "ardia", "chrome");
-  mkdirSync(path.dirname(binary), { recursive: true });
-  copyFileSync(process.platform === "darwin" ? "/bin/sleep" : "/usr/bin/sleep", binary);
-  const browser = spawn(binary, ["60"], { stdio: "ignore" });
+  const browser = await youngArdia(t.root, t.data);
   let fake: FakeArdia | undefined;
   try {
-    await once(browser, "spawn");
     const command = spawn(PROGRAM, ["call", "ping"], {
       cwd: t.root,
       env: { PATH: process.env.PATH, HOME: t.root, ARDIA_DATA_DIR: t.data, ARDIA_CLI_HOME: path.join(t.root, "cli"), ARDIA_TELEMETRY: "off", ARDIA_TEST_STARTUP_GRACE_S: "60" },
@@ -170,3 +197,28 @@ test.skipIf(process.platform !== "darwin" && process.platform !== "linux")("a co
     t.done();
   }
 }, 30000);
+
+for (const [label, named] of [["another data dir", "elsewhere"], ["the default data dir", null]] as const) {
+  test.skipIf(process.platform !== "darwin" && process.platform !== "linux")(`a young Ardia on ${label} doesn't hold up a command for an empty data dir`, async () => {
+    const other = scratch();
+    const t = scratch();
+    const browser = await youngArdia(other.root, named === null ? null : path.join(other.root, named));
+    try {
+      const started = performance.now();
+      const result = spawnSync(PROGRAM, ["call", "ping"], {
+        cwd: t.root,
+        env: { PATH: process.env.PATH, HOME: t.root, ARDIA_DATA_DIR: t.data, ARDIA_CLI_HOME: path.join(t.root, "cli"), ARDIA_TELEMETRY: "off" },
+        encoding: "utf8",
+        timeout: 20000,
+      });
+      const seconds = (performance.now() - started) / 1000;
+      expect(result.status).toBe(2);
+      expect(result.stderr).not.toContain("still starting");
+      expect(seconds).toBeLessThan(STARTUP_GRACE / 3);
+    } finally {
+      browser.kill();
+      other.done();
+      t.done();
+    }
+  }, 30000);
+}

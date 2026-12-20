@@ -1,6 +1,6 @@
 import { lstatSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
-import { type BrowserSeen, browserSeen } from "./browser-process.ts";
+import { type BrowserSeen, browserSeen, type DataTarget } from "./browser-process.ts";
 import { type SeenProbe, type StartupWatch, starting, SYSTEM_WATCH, whileStarting } from "./startup.ts";
 import { peerUid } from "./libc.ts";
 import { Connection, type EventLine, Stop } from "./connection.ts";
@@ -84,6 +84,11 @@ export function namedDataRoot(dataDir: string | undefined): string | undefined {
 
 export function dataRoot(dataDir: string | undefined): string {
   return namedDataRoot(dataDir) ?? installedDataDir();
+}
+
+export function dataTarget(dataDir: string | undefined): DataTarget {
+  const named = namedDataRoot(dataDir);
+  return { root: named ?? installedDataDir(), isDefault: named === undefined };
 }
 
 export function socketFiles(dataDir: string | undefined): readonly [string, ...string[]] {
@@ -343,6 +348,7 @@ export async function withSession<T>(dataDir: string | undefined, work: (session
     },
     controlMissing,
     watch,
+    dataTarget(dataDir),
   );
   const name = baseName(path);
   const subscription = interruptSubscription();
