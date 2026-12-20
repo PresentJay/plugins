@@ -23,6 +23,10 @@ export function starting(seen: BrowserSeen, grace: number = startupGrace()): see
   return seen.running && seen.uptime !== null && seen.uptime < grace;
 }
 
+export function scopedSeen(target: DataTarget): SeenProbe {
+  return () => browserSeen(target, startupGrace());
+}
+
 export function probedOnce(watch: StartupWatch, target?: DataTarget): SeenProbe {
   let first: { seen: BrowserSeen; at: number } | undefined;
   return () => {

@@ -4,7 +4,7 @@ import { once } from "node:events";
 import path from "node:path";
 import "./libc-loaded.ts";
 import { browserProcesses, elapsedSeconds, seenFor, servesDataDir, windowsProcesses } from "../src/browser-process.ts";
-import { ControlFailure, controlMissing, missingControl, NOT_REACHABLE, STILL_STARTING, withSession } from "../src/control.ts";
+import { checkSocket, ControlFailure, controlMissing, missingControl, NOT_REACHABLE, STILL_STARTING, withSession } from "../src/control.ts";
 import { ControlMissing, resolve } from "../src/browse/endpoint.ts";
 import { Cancelled } from "../src/browse/cdp/cancel.ts";
 import { type StartupWatch, STARTUP_GRACE, starting, whileStarting } from "../src/startup.ts";
@@ -92,6 +92,21 @@ test("a missing control connection says Ardia is starting only while it is young
   expect(missingControl("ArdiaControl.json", { running: true, uptime: null })).toContain("If Ardia started in the last few seconds, run the command again first.");
   expect(starting({ running: true, uptime: STARTUP_GRACE - 1 })).toBe(true);
   expect(starting({ running: true, uptime: null })).toBe(false);
+});
+
+test("a data dir named with trailing or doubled separators still matches the command's normalized one", () => {
+  const profile = { root: "/tmp/profile", isDefault: false };
+  expect(servesDataDir("/A.app/Contents/MacOS/Ardia --data-dir /tmp/profile/", profile)).toBe(true);
+  expect(servesDataDir("/A.app/Contents/MacOS/Ardia --data-dir=/tmp//profile// --background", profile)).toBe(true);
+  expect(servesDataDir("/A.app/Contents/MacOS/Ardia --data-dir /tmp/./profile", profile)).toBe(true);
+  expect(servesDataDir("/A.app/Contents/MacOS/Ardia HOME=/Users/me ARDIA_DATA_DIR=/tmp/profile/ TERM=xterm", profile)).toBe(true);
+  expect(servesDataDir("/A.app/Contents/MacOS/Ardia --data-dir /tmp/profile2/", profile)).toBe(false);
+  expect(servesDataDir("/A.app/Contents/MacOS/Ardia --data-dir /tmp/profile/sub", profile)).toBe(false);
+  const windows = { root: "C:\\profile", isDefault: false };
+  expect(servesDataDir('"C:\\Program Files\\Ardia\\Ardia.exe" --data-dir C:\\profile\\', windows)).toBe(true);
+  expect(servesDataDir('"C:\\Program Files\\Ardia\\Ardia.exe" --data-dir "C:\\profile\\"', windows)).toBe(true);
+  expect(servesDataDir('"C:\\Program Files\\Ardia\\Ardia.exe" --data-dir=C:\\profile', { root: "C:\\profile\\", isDefault: false })).toBe(true);
+  expect(servesDataDir('"C:\\Program Files\\Ardia\\Ardia.exe" --data-dir C:\\profile2\\', windows)).toBe(false);
 });
 
 test("a just-launched Ardia is waited for until its control file appears", async () => {
@@ -222,3 +237,23 @@ for (const [label, named] of [["another data dir", "elsewhere"], ["the default d
     }
   }, 30000);
 }
+
+test.skipIf(process.platform !== "darwin" && process.platform !== "linux")("a young Ardia on another data dir never makes a missing socket read as still starting", async () => {
+  const other = scratch();
+  const t = scratch();
+  const browser = await youngArdia(other.root, path.join(other.root, "elsewhere"));
+  try {
+    let message = "";
+    try {
+      checkSocket(path.join(t.data, "ArdiaControl.sock"));
+    } catch (error) {
+      message = error instanceof ControlFailure && error.failure.kind === "unreachable" ? error.failure.message : String(error);
+    }
+    expect(message).toContain("ArdiaControl.sock");
+    expect(message).not.toContain(STILL_STARTING);
+  } finally {
+    browser.kill();
+    other.done();
+    t.done();
+  }
+});

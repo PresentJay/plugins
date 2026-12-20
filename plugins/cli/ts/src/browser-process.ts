@@ -1,6 +1,6 @@
 import { spawnSync } from "node:child_process";
 import { readFileSync, readlinkSync } from "node:fs";
-import { uid } from "./paths.ts";
+import { purePath, uid } from "./paths.ts";
 
 export type BrowserSeen = { running: false } | { running: true; uptime: number | null };
 
@@ -60,13 +60,29 @@ export function windowsProcesses(listing: string, self: number = process.pid): A
   return found;
 }
 
-const NAMES_DATA_DIR = /(?:^|\s)(?:--data-dir(?:=|\s)|ARDIA_DATA_DIR=)/u;
+const NAMES_DATA_DIR = /(?:^|\s)(?:--data-dir(?:=|\s+)|ARDIA_DATA_DIR=)/gu;
+
+export function comparableDir(text: string): string {
+  return purePath(text.replaceAll("\\", "/"));
+}
+
+function namedValues(rest: string): string[] {
+  if (rest.startsWith('"')) {
+    const end = rest.indexOf('"', 1);
+    return end < 0 ? [] : [rest.slice(1, end)];
+  }
+  const values: string[] = [];
+  for (let at = rest.indexOf(" "); at >= 0; at = rest.indexOf(" ", at + 1)) values.push(rest.slice(0, at));
+  values.push(rest);
+  return values;
+}
 
 export function servesDataDir(launch: string | null | undefined, target: DataTarget): boolean {
-  if (launch === null || launch === undefined || !NAMES_DATA_DIR.test(launch)) return target.isDefault;
-  const padded = ` ${launch} `;
-  const root = target.root;
-  return [`--data-dir ${root}`, `--data-dir=${root}`, `--data-dir "${root}"`, `--data-dir="${root}"`, `ARDIA_DATA_DIR=${root}`].some((named) => padded.includes(` ${named} `));
+  if (launch === null || launch === undefined) return target.isDefault;
+  const named = [...launch.matchAll(NAMES_DATA_DIR)].map((found) => launch.slice(found.index + found[0].length));
+  if (named.length === 0) return target.isDefault;
+  const wanted = comparableDir(target.root);
+  return named.some((rest) => namedValues(rest).some((value) => value !== "" && comparableDir(value) === wanted));
 }
 
 export function seenFor(found: readonly ArdiaProcess[], target: DataTarget | undefined, youngerThan: number, launchOf: (ardia: ArdiaProcess) => string | null): BrowserSeen {

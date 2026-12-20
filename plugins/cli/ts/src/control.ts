@@ -1,7 +1,7 @@
 import { lstatSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
-import { type BrowserSeen, browserSeen, type DataTarget } from "./browser-process.ts";
-import { type SeenProbe, type StartupWatch, starting, SYSTEM_WATCH, whileStarting } from "./startup.ts";
+import { type BrowserSeen, browserSeen, comparableDir, type DataTarget } from "./browser-process.ts";
+import { scopedSeen, type SeenProbe, type StartupWatch, starting, SYSTEM_WATCH, whileStarting } from "./startup.ts";
 import { peerUid } from "./libc.ts";
 import { Connection, type EventLine, Stop } from "./connection.ts";
 import { dumps, field, object, same, type Value } from "./json.ts";
@@ -156,7 +156,13 @@ function seconds(value: number): string {
   return String(value);
 }
 
-export function checkSocket(path: string, candidates: readonly string[] = [path], seen: SeenProbe = browserSeen): void {
+export function socketTarget(path: string): DataTarget {
+  const root = path.slice(0, path.lastIndexOf("/")) || "/";
+  const installed = LINUX ? [installedDataDir(), gpuiDataDir()] : [installedDataDir()];
+  return { root, isDefault: installed.some((dir) => comparableDir(dir) === comparableDir(root)) };
+}
+
+export function checkSocket(path: string, candidates: readonly string[] = [path], seen: SeenProbe = scopedSeen(socketTarget(path))): void {
   const size = Buffer.byteLength(path);
   const limit = LINUX ? LINUX_SUN_PATH_MAX : SUN_PATH_MAX;
   if (size > limit) {

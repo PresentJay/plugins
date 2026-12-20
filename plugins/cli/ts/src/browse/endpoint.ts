@@ -16,8 +16,7 @@ import { isSpace, strip } from "../util/space.ts";
 import { codePoints } from "../util/codepoints.ts";
 import { reprText } from "../util/repr.ts";
 import { decimalValue } from "../util/unicode.ts";
-import { type SeenProbe, type StartupWatch, SYSTEM_WATCH, whileStarting } from "../startup.ts";
-import { browserSeen } from "../browser-process.ts";
+import { scopedSeen, type SeenProbe, type StartupWatch, SYSTEM_WATCH, whileStarting } from "../startup.ts";
 
 export { CONTROL_FILE, controlFilePath };
 const BROWSER_PATH = /^\/devtools\/browser\/[0-9A-Za-z-]{1,128}\n?$/;
@@ -237,7 +236,7 @@ export type ControlRecord = {
   readonly served?: string;
 };
 
-export function readControlFile(file: string, signal: (pid: number, sig: 0) => unknown = (target, sig) => process.kill(target, sig), probeSocket = true, named?: string, seen: SeenProbe = browserSeen): ControlRecord {
+export function readControlFile(file: string, signal: (pid: number, sig: 0) => unknown = (target, sig) => process.kill(target, sig), probeSocket = true, named?: string, seen: SeenProbe = scopedSeen({ root: named ?? installedDataDir(), isDefault: named === undefined })): ControlRecord {
   const label = file.slice(file.lastIndexOf("/") + 1);
   let fd: number;
   try {
@@ -335,7 +334,7 @@ export async function fromControl(
   call: EndpointCall = askSocket,
   pids?: (pid: number, sig: 0) => unknown,
   named?: string,
-  seen: SeenProbe = browserSeen,
+  seen: SeenProbe = scopedSeen({ root: named ?? installedDataDir(), isDefault: named === undefined }),
 ): Promise<Endpoint> {
   let record = readControlFile(file, pids, true, named, seen);
   const candidates = record.served === undefined ? announcePaths(file, LINUX, named) : ([record.served] as const);

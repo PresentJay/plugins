@@ -8,7 +8,8 @@ const youngArdia = (): BrowserSeen => {
   probes += 1;
   return { running: true, uptime: 1 };
 };
-mock.module("../src/browser-process.ts", () => ({ browserSeen: youngArdia }));
+const real = await import("../src/browser-process.ts");
+mock.module("../src/browser-process.ts", () => ({ ...real, browserSeen: youngArdia }));
 
 const { ControlFailure, STILL_STARTING, withSession } = await import("../src/control.ts");
 const { ControlMissing, resolve } = await import("../src/browse/endpoint.ts");
