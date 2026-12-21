@@ -38,7 +38,6 @@ async function startControlServer(handler: (method: string, params: Record<strin
           socket.write(`${JSON.stringify({ id: msg.id, result: { app: "Ardia", version: "0.2.50", protocol: 4 } })}\n`);
         } else {
           const result = handler(msg.method, msg.params);
-          // An apply reply that failed (ok:false) is still a result, with the failure inside it, as Ardia sends it.
           if (result && typeof result === "object" && "error" in result && !("ok" in result)) {
             socket.write(`${JSON.stringify({ id: msg.id, error: (result as { error: unknown }).error })}\n`);
           } else {
@@ -305,8 +304,6 @@ async function startSlowOpen(opened: Promise<void>, calls: { method: string; par
 
 type ProfileRow = { id: string; name: string };
 
-// Answers like Ardia's control socket: `apply` -> `open` knows profiles by id only and reports an unknown one as a
-// finished call with ok:false (control_apply.rs profile_of), and profiles.list returns each profile's id and name.
 async function startProfileApp(
   profiles: ProfileRow[] | "unknown_method",
   calls: { method: string; params: Record<string, unknown> | undefined }[],
@@ -419,7 +416,7 @@ describe("--profile takes a profile's name or its id", () => {
     expect(failure).toMatchObject({ code: "failed", text: "Ardia didn't return a tab id when opening in profile Work" });
   });
 
-  test("open --profile <name> and tab new --profile <name> reach the profile's tab through the command", async () => {
+  test("open --profile and tab new --profile with a name no profile has fail as not_found and open nothing", async () => {
     const calls: { method: string; params: Record<string, unknown> | undefined }[] = [];
     const dir = await startProfileApp([personal, work], calls);
     const state = new State(

@@ -840,8 +840,6 @@ function profileLabel(row: ProfileRow): string {
   return `${row.name.replace(/\s+/gu, " ")} (${row.id})`;
 }
 
-// Ardia's open op takes a profile id, but --profile is documented as a name, so the typed text is matched against
-// profiles.list: an id first, then a name as it was typed, then a name in any case. Profile names aren't unique.
 function pickProfile(rows: ProfileRow[], typed: string): string {
   if (rows.some((row) => row.id === typed)) return typed;
   const exact = rows.filter((row) => row.name === typed);
