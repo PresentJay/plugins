@@ -1,6 +1,7 @@
 import { lstatSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
-import { browserRunning } from "./browser-process.ts";
+import { type BrowserSeen, browserSeen, comparableDir, type DataTarget } from "./browser-process.ts";
+import { scopedSeen, type SeenProbe, type StartupWatch, starting, SYSTEM_WATCH, whileStarting } from "./startup.ts";
 import { peerUid } from "./libc.ts";
 import { Connection, type EventLine, Stop } from "./connection.ts";
 import { dumps, field, object, same, type Value } from "./json.ts";
@@ -8,6 +9,7 @@ import { baseName, errnoOf, join, LINUX, purePath, envSet, expandUser, home, str
 import { MIN_APP_PROTOCOL, PROTOCOL, SOCKET_FILE } from "./protocol.ts";
 import { toStderr } from "./printable.ts";
 import { cachedCaller } from "./caller.ts";
+import { openRemoteSession, RemoteCallError, type RemoteSessionHandle, resolveRemoteHost } from "./remote.ts";
 import { controlFilePath, firstAccepting, gpuiDataDir, socketOrder, webuiDataDir } from "./socket-folder.ts";
 import { strOf } from "./util/repr.ts";
 import { truthy } from "./util/values.ts";
@@ -33,7 +35,7 @@ const EPERM = 1;
 const EACCES = 13;
 
 export type Failure =
-  | { kind: "unreachable"; message: string; sent: boolean }
+  | { kind: "unreachable"; message: string; sent: boolean; missing?: true }
   | { kind: "incompatible"; message: string }
   | { kind: "invalid"; message: string }
   | { kind: "method"; code: string; message: string }
@@ -85,6 +87,11 @@ export function dataRoot(dataDir: string | undefined): string {
   return namedDataRoot(dataDir) ?? installedDataDir();
 }
 
+export function dataTarget(dataDir: string | undefined): DataTarget {
+  const named = namedDataRoot(dataDir);
+  return { root: named ?? installedDataDir(), isDefault: named === undefined };
+}
+
 export function socketFiles(dataDir: string | undefined): readonly [string, ...string[]] {
   const named = namedDataRoot(dataDir);
   if (named !== undefined) return [join(named, SOCKET_FILE)];
@@ -96,13 +103,21 @@ export function socketFile(dataDir: string | undefined): string {
   return socketFiles(dataDir)[0];
 }
 
-export function missingControl(name: string, running = browserRunning()): string {
-  if (!running) return NOT_REACHABLE;
+export const STILL_STARTING = "Ardia is still starting and hasn't opened its control connection yet; run the command again in a few seconds.";
+
+export function missingControl(name: string, seen: BrowserSeen = browserSeen()): string {
+  if (!seen.running) return NOT_REACHABLE;
+  if (starting(seen)) return STILL_STARTING;
   const missing = name === SOCKET_FILE ? "no control socket was found" : `${name} is missing`;
-  return `Ardia is running, but ${missing} for this data directory. Enable Settings › Plugins › Command Line. On Ardia 0.2.50, also check Settings › Advanced › Let programs control Ardia. Check the data directory and its permissions if both are enabled.`;
+  const settings = `Ardia is running, but ${missing} for this data directory. Enable Settings › Plugins › Command Line. On Ardia 0.2.50, also check Settings › Advanced › Let programs control Ardia. Check the data directory and its permissions if both are enabled.`;
+  return seen.uptime === null ? `${settings} If Ardia started in the last few seconds, run the command again first.` : settings;
 }
 
-function socketMissing(path: string, candidates: readonly string[]): ControlFailure {
+export function controlMissing(error: unknown): boolean {
+  return error instanceof ControlFailure && error.failure.kind === "unreachable" && error.failure.missing === true;
+}
+
+function socketMissing(path: string, candidates: readonly string[], seen: SeenProbe): ControlFailure {
   const folder = path.slice(0, path.lastIndexOf("/")) || "/";
   let detail = missingSocketDetail(path);
   try {
@@ -114,7 +129,7 @@ function socketMissing(path: string, candidates: readonly string[]): ControlFail
   } catch (error) {
     if (errnoOf(error) === EACCES) detail += ", permission denied checking ArdiaControl.json";
   }
-  return new ControlFailure({ kind: "unreachable", message: `${missingControl(SOCKET_FILE)} (${detail})`, sent: false });
+  return new ControlFailure({ kind: "unreachable", message: `${missingControl(SOCKET_FILE, seen())} (${detail})`, sent: false, missing: true });
 }
 
 export function missingSocketDetail(path: string): string {
@@ -142,7 +157,13 @@ function seconds(value: number): string {
   return String(value);
 }
 
-export function checkSocket(path: string, candidates: readonly string[] = [path]): void {
+export function socketTarget(path: string): DataTarget {
+  const root = path.slice(0, path.lastIndexOf("/")) || "/";
+  const installed = LINUX ? [installedDataDir(), gpuiDataDir()] : [installedDataDir()];
+  return { root, isDefault: installed.some((dir) => comparableDir(dir) === comparableDir(root)) };
+}
+
+export function checkSocket(path: string, candidates: readonly string[] = [path], seen: SeenProbe = scopedSeen(socketTarget(path))): void {
   const size = Buffer.byteLength(path);
   const limit = LINUX ? LINUX_SUN_PATH_MAX : SUN_PATH_MAX;
   if (size > limit) {
@@ -158,14 +179,14 @@ export function checkSocket(path: string, candidates: readonly string[] = [path]
     info = lstatSync(path);
   } catch (error) {
     const errno = errnoOf(error);
-    if (errno === ENOENT || errno === ENOTDIR) throw socketMissing(path, candidates);
+    if (errno === ENOENT || errno === ENOTDIR) throw socketMissing(path, candidates, seen);
     throw unreachable(socketRefusal(path, errno));
   }
   if (!info.isSocket()) throw unreachable(`${name} isn't a socket`);
   if (info.uid !== uid()) throw unreachable(`${name} belongs to another user`);
 }
 
-function connectSocket(path: string, timeout: number, candidates: readonly string[]): Promise<Socket> {
+function connectSocket(path: string, timeout: number, candidates: readonly string[], seen: SeenProbe): Promise<Socket> {
   const name = baseName(path);
   return new Promise((resolve, reject) => {
     const socket = createConnection({ path, allowHalfOpen: true });
@@ -183,7 +204,7 @@ function connectSocket(path: string, timeout: number, candidates: readonly strin
       const errno = errnoOf(error);
       socket.destroy();
       if (errno === ECONNREFUSED) reject(unreachable(`nothing accepts on ${path}`));
-      else reject(errno === ENOENT ? socketMissing(path, candidates) : unreachable(socketRefusal(path, errno)));
+      else reject(errno === ENOENT ? socketMissing(path, candidates, seen) : unreachable(socketRefusal(path, errno)));
     });
   });
 }
@@ -296,16 +317,46 @@ function peerOf(fd: number): number | undefined {
   }
 }
 
-export class Session {
-  constructor(private readonly connection: Connection) {}
+function toControlFailure(error: unknown): ControlFailure {
+  if (error instanceof ControlFailure) return error;
+  if (error instanceof RemoteCallError) {
+    if (error.kind === "interrupted") return new ControlFailure({ kind: "interrupted" });
+    if (error.kind === "method") return new ControlFailure({ kind: "method", code: error.code, message: error.message });
+    if (error.kind === "invalid") return new ControlFailure({ kind: "invalid", message: error.message });
+    if (error.kind === "incompatible") return new ControlFailure({ kind: "incompatible", message: error.message });
+    return new ControlFailure({ kind: "unreachable", message: error.message, sent: error.sent });
+  }
+  return new ControlFailure({
+    kind: "unreachable",
+    message: error instanceof Error ? error.message : String(error),
+    sent: false,
+  });
+}
 
-  call(method: string, params: Value | undefined, timeout: number = CALL_TIMEOUT, requireOutcome = false): Promise<Value> {
-    return callOn(this.connection, method, params, timeout, requireOutcome);
+export class Session {
+  constructor(
+    private readonly connection: Connection | null,
+    private readonly remote: RemoteSessionHandle | null = null,
+  ) {}
+
+  async call(method: string, params: Value | undefined, timeout: number = CALL_TIMEOUT, requireOutcome = false): Promise<Value> {
+    if (this.remote !== null) {
+      if (params !== undefined && unsendable(params)) throw new Unsendable();
+      try {
+        return await this.remote.call(method, params, timeout, requireOutcome);
+      } catch (error) {
+        throw toControlFailure(error);
+      }
+    }
+    return callOn(this.connection!, method, params, timeout, requireOutcome);
   }
 
   async nextEvent(): Promise<EventLine> {
+    if (this.remote !== null) {
+      throw new ControlFailure({ kind: "method", code: "unsupported", message: "event streaming is not supported over a remote host session yet" });
+    }
     try {
-      return await this.connection.nextEvent();
+      return await this.connection!.nextEvent();
     } catch (error) {
       if (!(error instanceof Stop)) throw error;
       if (error.kind === "interrupted") throw new ControlFailure({ kind: "interrupted" });
@@ -314,19 +365,50 @@ export class Session {
   }
 
   takeDropped(): number {
-    return this.connection.takeDropped();
+    return this.connection ? this.connection.takeDropped() : 0;
   }
 }
 
-export async function withSession<T>(dataDir: string | undefined, work: (session: Session) => Promise<T>, wait: HelloWait = HELLO_WAIT): Promise<T> {
+export async function withSession<T>(dataDir: string | undefined, work: (session: Session) => Promise<T>, wait: HelloWait = HELLO_WAIT, watch: StartupWatch = SYSTEM_WATCH): Promise<T> {
+  let remoteHost = null;
+  try {
+    remoteHost = resolveRemoteHost();
+  } catch (error) {
+    throw toControlFailure(error);
+  }
+  if (remoteHost !== null) {
+    if (interrupted()) throw new ControlFailure({ kind: "interrupted" });
+    const subscription = interruptSubscription();
+    let remote: RemoteSessionHandle | undefined;
+    try {
+      try {
+        remote = await openRemoteSession(remoteHost, wait.limit, { interrupted, subscribe: subscription });
+      } catch (error) {
+        throw toControlFailure(error);
+      }
+      if (interrupted()) throw new ControlFailure({ kind: "interrupted" });
+      return await work(new Session(null, remote));
+    } finally {
+      subscription(undefined);
+      remote?.close();
+    }
+  }
   const candidates = socketFiles(dataDir);
-  const { path, socket } = await firstAccepting(
-    candidates,
-    async (path) => {
-      checkSocket(path, candidates);
-      return { path, socket: await connectSocket(path, CONNECT_TIMEOUT, candidates) };
+  const { path, socket } = await whileStarting(
+    (seen) => {
+      if (interrupted()) throw new ControlFailure({ kind: "interrupted" });
+      return firstAccepting(
+        candidates,
+        async (path) => {
+          checkSocket(path, candidates, seen);
+          return { path, socket: await connectSocket(path, CONNECT_TIMEOUT, candidates, seen) };
+        },
+        (error) => error instanceof ControlFailure && error.failure.kind === "unreachable",
+      );
     },
-    (error) => error instanceof ControlFailure && error.failure.kind === "unreachable",
+    controlMissing,
+    watch,
+    dataTarget(dataDir),
   );
   const name = baseName(path);
   const subscription = interruptSubscription();
@@ -348,7 +430,7 @@ export async function withSession<T>(dataDir: string | undefined, work: (session
   }
 }
 
-export function call(dataDir: string | undefined, method: string, params: Value | undefined, timeout: number = CALL_TIMEOUT, requireOutcome = false): Promise<Value> {
+export async function call(dataDir: string | undefined, method: string, params: Value | undefined, timeout: number = CALL_TIMEOUT, requireOutcome = false): Promise<Value> {
   return withSession(dataDir, async (session) => {
     if (params !== undefined && unsendable(params)) throw new Unsendable();
     return session.call(method, params, timeout, requireOutcome);

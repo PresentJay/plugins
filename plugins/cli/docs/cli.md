@@ -219,6 +219,14 @@ dropped `--port` still counts as a test endpoint for telemetry, so nothing is se
 (`ardia: windows doesn't take --timeout`). For `browse` the flags go to the front of browse's own
 arguments, where its parser reads them; `browse` takes `--port`, `--ws`, `--data-dir` and `--json`, not `--timeout`.
 
+A bare number given to `--timeout` is seconds: `ardia call --timeout 60`, `ardia on --timeout 60` and, since
+ardia#12617, every browse command whose help shows `30s` or `2m` (`script`, `repl`, `eval`, `cdp`, `cdp wait`, `tool`,
+`flow run`, `record --timeout`/`--idle`, `perf --duration`, `read-urls`). Those also take `500ms`, `30s` and `2m`. A
+bare number above 600 is refused with "Add a unit: 90000ms for milliseconds, or 30s, 2m", since it was most likely
+written for the milliseconds these commands used to read, so no older call silently waits a different time. MCP's
+`timeoutMs` passes `--timeout <n>ms`. `wait`, `read`, `read --scroll` and `ardia mcp --timeout` keep agent-browser's
+milliseconds, and `--idle-timeout` keeps raw milliseconds, as their help says.
+
 Each has an environment variable, and a flag wins over it: `ARDIA_PORT`, `ARDIA_WS`, `ARDIA_DATA_DIR`. The
 endpoint comes from `--ws`, else `--port`, else `$ARDIA_WS`, else `$ARDIA_PORT`, else `$ARDIA_CDP_URL`, else
 `<data dir>/Chromium/ArdiaControl.json` (see How it finds Ardia). For `browse`, `ARDIA_WS` or `ARDIA_PORT` is
@@ -703,7 +711,12 @@ no error count the picks. `close` and `tab close` close only tabs this session o
 uses (reserved through the tab registry; the answer says which stayed open); the guard refuses `Browser.close` on every
 socket. `tab list` shows the user's tabs too (minus prewarmed `about:blank` pages, read/script tabs and tabs another
 session is closing), with the `tab-…` id `ardia windows` prints when the app reports the tab's target, and which
-session opened or uses each. `tab <id>` takes `tN`, a label, a target id or that `tab-…` id (an unloaded tab is
+session opened or uses each. `tab clone [--tab t] [--foreground] [--fresh]` forks the user's tab (the focused window's
+active tab, or `--tab`) into a background copy through the control socket's `tabs.clone`: the copy keeps the same
+profile, container and cookies, the page's history, session storage and scroll, and the user's tab and window stay as
+they were. The session switches to the copy and owns it, so `tab close` closes it and never the source; a private tab
+is `tab_gone`, a page the engine can't copy (Windows for now) is `tab_clone_refused` unless `--fresh` opens the same
+address fresh, and an Ardia without `tabs.clone` is `tab_clone_unsupported`. `tab <id>` takes `tN`, a label, a target id or that `tab-…` id (an unloaded tab is
 `tab_asleep`). When a tab's page is replaced, the session follows it only where the app's `targetId` says it went,
 keeping whether it borrowed or opened the tab; otherwise it's `tab_gone` and the agent re-picks. `alert` and `beforeunload`
 dialogs are accepted, as in agent-browser, unless `--no-auto-dialog`. `get cdp-url` refuses any URL that carries a
@@ -2453,10 +2466,16 @@ CLI read the file again once, then refuse.
 
 It connects to `ws://127.0.0.1:P<browser>?token=<token>`; every CDP call goes over that one browser socket
 (flattened sessions), so it always carries the token. A missing, stale or unsafe file or a refused connection exits 2.
-If the socket or control file is missing, the CLI checks for a running Ardia process. When it finds one, it names the
-missing endpoint in the selected data directory. Enable Settings › Plugins › Command Line. On 0.2.50 also check
-Settings › Advanced › Let programs control Ardia. If the process check is unavailable, the CLI reports that Ardia may
-be closed or control disabled. Socket commands also report problems with the control file or directory permissions.
+If the socket or control file is missing, the CLI checks for a running Ardia process and how long it has run (`ps`
+`etime` on macOS and Linux, `Win32_Process` creation time on Windows). An Ardia started less than 15 s ago on the
+same data directory is still starting. A young Ardia counts only when its `--data-dir` or `ARDIA_DATA_DIR` names that
+directory, or names none and the command targets the installed one (`ps -E` on macOS, `/proc/<pid>/cmdline` and
+`environ` on Linux, the command line on Windows), so launching a second instance elsewhere never holds a command up: `ardia browse` and the socket commands wait, polling every 250 ms, until the file or socket appears or Ardia
+has run for 15 s (ardia#12618), and a command that can't wait says "Ardia is still starting… run the command again in
+a few seconds". Past that, it names the missing endpoint in the selected data directory. Enable Settings › Plugins ›
+Command Line. On 0.2.50 also check Settings › Advanced › Let programs control Ardia. When the process's age is unknown
+it adds "If Ardia started in the last few seconds, run the command again first." If the process check is unavailable,
+the CLI reports that Ardia may be closed or control disabled. Socket commands also report problems with the control file or directory permissions.
 The socket folder must be a real directory owned by the current user and must not be
 writable by others (`others can write to <folder>
 (mode 0775), so Ardia won't open ArdiaControl.sock there; run chmod go-w on it`). That was the Linux 0.2.47 release
