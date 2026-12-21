@@ -838,7 +838,7 @@
     const pApi = {
       here: () => pBrowse("here").then(text),
       checkLayout: () => pBrowse("check-layout").then((answer) => answer.data),
-      focusTab: () => pBrowse("tab", "focus", target || "").then((answer) => answer.data),
+      focusTab: () => (target ? pBrowse("tab", "focus", target) : pBrowse("tab", "focus")).then((answer) => answer.data),
       goto: async (url, options) => {
         const opts = plainObject(options) ? options : {};
         const extra = [];
@@ -1820,7 +1820,7 @@
     const wantedProfile = opts.profile ? String(opts.profile).toLowerCase() : null;
     const match = all.find((t) => {
       if (typeof t.url !== "string" || !sameExactUrl(t.url, resolved)) return false;
-      if (wantedProfile && typeof t.profile === "string" && t.profile.toLowerCase() !== wantedProfile) return false;
+      if (wantedProfile && (typeof t.profile !== "string" || t.profile.toLowerCase() !== wantedProfile)) return false;
       return true;
     });
     if (match) {

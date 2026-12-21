@@ -246,4 +246,33 @@ describe("REPL openOrAttachTab, focusTab, checkLayout, and redirect metadata", (
     expect(requests.some((r) => Array.isArray(r["argv"]) && r["argv"][0] === "tab" && r["argv"][1] === "focus" && r["argv"][2] === "T1")).toBe(true);
     expect(requests.some((r) => Array.isArray(r["argv"]) && r["argv"][0] === "check-layout" && r["target"] === "T1")).toBe(true);
   });
+
+  test("default page.focusTab() omits empty target arg and openOrAttachTab declines reuse when requested profile is unconfirmed", async () => {
+    const { requests, result } = await runMock(
+      `
+        const defaultFocused = await page.focusTab();
+        const freshWork = await openOrAttachTab('https://localhost:3000/app', { profile: 'Work' });
+        return { defaultFocused, reused: freshWork.reused };
+      `,
+      (request) => {
+        const argv = (request["argv"] as string[]) ?? [];
+        if (argv[0] === "tab" && argv[1] === "focus") {
+          return { ok: true, text: "✓ Focused", data: { ok: true, focused: true, argv } };
+        }
+        if (argv[0] === "tab" && argv[1] === "list") {
+          return { ok: true, text: "", data: { tabs: [{ tabId: "t1", targetId: "T1", url: "https://localhost:3000/app", title: "App" }] } };
+        }
+        if (argv[0] === "tab" && argv[1] === "new") {
+          return { ok: true, text: "", data: { tabId: "t2", targetId: "T2", url: "https://localhost:3000/app", profile: "Work", owned: true } };
+        }
+        return { ok: true, text: "ok", data: {} };
+      },
+    );
+    expect(result["kind"]).toBe("done");
+    expect(result["value"]).toEqual({
+      defaultFocused: { ok: true, focused: true, argv: ["tab", "focus"] },
+      reused: false,
+    });
+    expect(requests.some((r) => Array.isArray(r["argv"]) && r["argv"][0] === "tab" && r["argv"][1] === "new" && r["argv"].includes("--profile"))).toBe(true);
+  });
 });
