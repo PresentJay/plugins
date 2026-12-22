@@ -821,7 +821,7 @@ function profileRefusal(error: ControlRefused): BrowseError {
   if (error.code === "unknown_method") {
     return new BrowseError("This Ardia doesn't support opening tabs by profile yet; update Ardia", null, "ardia_too_old");
   }
-  return new BrowseError(error.message, null, error.code === "refused" ? "policy_refused" : "not_found");
+  return new BrowseError(error.message, null, error.code === "refused" ? "policy_refused" : "failed");
 }
 
 type ProfileRow = { id: string; name: string };

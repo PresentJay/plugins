@@ -401,6 +401,17 @@ describe("--profile takes a profile's name or its id", () => {
     expect((failure as Error).message).toBe("Operation 0 (open): There's no profile Work.");
   });
 
+  test("a profile list or an open Ardia couldn't answer fails as failed, never as a missing profile", async () => {
+    for (const broken of ["profiles.list", "apply"]) {
+      const { dir } = await startControlServer((method) => {
+        if (method === broken) return { error: { code: "internal", message: "Ardia is busy." } };
+        return method === "profiles.list" ? [{ id: "p-work", name: "Work" }] : {};
+      });
+      const failure = await openProfileTab(fakeAppState(dir, new Map()), "Work").catch((error: unknown) => error);
+      expect(failure).toMatchObject({ code: "failed", text: "Ardia is busy." });
+    }
+  });
+
   test("an open Ardia refuses says why instead of claiming Ardia returned no tab id", async () => {
     const { dir } = await startControlServer((method) => {
       if (method === "profiles.list") return [{ id: "p-work", name: "Work" }];
