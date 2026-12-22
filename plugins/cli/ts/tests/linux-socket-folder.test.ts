@@ -300,6 +300,8 @@ test("ardia scripts uses the folder the Linux app reads, and ~/.config/ardia onl
   await withEnv({ HOME: root }, () => {
     assert.equal(appDataRoot(undefined, true), current, "before Ardia has run");
     fs.mkdirSync(old, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(old, "Local State"), "{}");
+    assert.equal(appDataRoot(undefined, true), current, "what an old version left behind doesn't count");
     fs.writeFileSync(path.join(old, "ArdiaControl.json"), "{}", { mode: 0o600 });
     assert.equal(appDataRoot(undefined, true), old);
     fs.mkdirSync(path.join(current, "Chromium"), { recursive: true, mode: 0o700 });
