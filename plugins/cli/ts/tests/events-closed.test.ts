@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import net from "node:net";
 import path from "node:path";
 import { test } from "bun:test";
 import "./libc-loaded.ts";
@@ -69,23 +68,31 @@ test("events that never got to subscribe keeps saying Ardia isn't reachable", as
   assert.equal(ran.status, 2);
 });
 
+const BREAKS = `
+import json, select, socket, sys
+server = socket.socket(socket.AF_UNIX)
+server.bind(sys.argv[1])
+server.listen(1)
+print("ready", flush=True)
+client = server.accept()[0]
+client.makefile("rb", 0).readline()
+client.sendall(json.dumps({"id": 1, "result": {"app": "Ardia", "version": "9.9", "protocol": 4}}).encode() + b"\\n")
+client.recv(1, socket.MSG_PEEK)
+client.sendall(json.dumps({"id": 2, "result": True}).encode() + b"\\n")
+select.select([], [], [], 0.3)
+client.close()
+`;
+
 test("events whose connection breaks with an error says the same and keeps the system's reason", async () => {
-  const server = net.createServer((socket) => {
-    socket.on("error", () => {});
-    socket.once("data", () => {
-      socket.pause();
-      socket.write(`${JSON.stringify({ id: 1, result: { app: "Ardia", version: "9.9", protocol: 4 } })}\n`);
-      setTimeout(() => {
-        socket.write(`${JSON.stringify({ id: 2, result: true })}\n`);
-        setTimeout(() => socket.destroy(), 200);
-      }, 500);
-    });
-  });
   const ran = await run("reset", async (socketPath) => {
-    await new Promise<void>((resolve) => server.listen(socketPath, () => resolve()));
+    const server = spawn("python3", ["-c", BREAKS, socketPath], { stdio: ["ignore", "pipe", "inherit"] });
+    await new Promise<void>((resolve, reject) => {
+      server.stdout.once("data", () => resolve());
+      server.once("error", reject);
+      server.once("exit", (status) => reject(new Error(`the server ended early with ${status}`)));
+    });
     return async () => {};
   });
-  server.close();
   const reason = process.platform === "linux" ? " (Connection reset by peer)" : "";
   assert.equal(ran.stderr, `ardia: ${EVENTS_CLOSED}${reason}\n`);
   assert.equal(ran.status, 2);
