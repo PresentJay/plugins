@@ -32,9 +32,10 @@ async function fullUntil(freeAfterMs: number): Promise<{ file: string; asked: st
     socket.on("data", (chunk) => {
       buffer += chunk.toString("utf8");
       for (let at = buffer.indexOf("\n"); at >= 0; at = buffer.indexOf("\n")) {
-        const message = JSON.parse(buffer.slice(0, at)) as { id: number; method: string };
+        const message = JSON.parse(buffer.slice(0, at)) as { id: number; method: string; params?: { stuck?: boolean } };
         buffer = buffer.slice(at + 1);
         if (message.method !== "hello") asked.push(message.method);
+        if (message.params?.stuck) continue;
         socket.write(`${JSON.stringify({ id: message.id, result: message.method === "hello" ? { app: "Ardia", version: "0.7.0", protocol: 4 } : { ok: true } })}\n`);
       }
     });
@@ -99,9 +100,50 @@ describe("a control socket with no free connection", () => {
   test("Linux reports the same refusal as a reset connection", () => {
     const reset = Object.assign(new Error("connect ECONNRESET /tmp/ArdiaControl.sock"), { code: "ECONNRESET" });
     expect(connectFailure(reset)).toBeInstanceOf(SocketFull);
+    expect(connectFailure(Object.assign(new Error("write EPIPE"), { code: "EPIPE" }))).toBeInstanceOf(SocketFull);
     const gone = connectFailure(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }));
     expect(gone).toBeInstanceOf(NotConnected);
     expect(gone).not.toBeInstanceOf(SocketFull);
+  });
+});
+
+describe("a connection that fails after it opened", () => {
+  const failing = async (code: string, greet: boolean) => {
+    const app = await fullUntil(0);
+    const realConnect = net.connect;
+    let opened = 0;
+    net.connect = ((file: string) => {
+      const socket = realConnect(file);
+      opened += 1;
+      if (opened === 1) {
+        const fail = () => socket.emit("error", Object.assign(new Error(`write ${code}`), { code }));
+        if (greet) socket.once("data", () => setTimeout(fail, 0));
+        else socket.once("connect", fail);
+      }
+      return socket;
+    }) as typeof net.connect;
+    try {
+      const answer = await controlCall(app.file, null, "offscreen", { tab: "tab-1", stuck: greet }, 3).catch((error: unknown) => error);
+      return { answer, opened, asked: app.asked };
+    } finally {
+      net.connect = realConnect;
+    }
+  };
+
+  test("before Ardia said hello, the call is tried again and sent once", async () => {
+    for (const code of ["EPIPE", "ECONNRESET"]) {
+      const { answer, opened, asked } = await failing(code, false);
+      expect(answer).toEqual({ ok: true });
+      expect(opened).toBe(2);
+      expect(asked).toEqual(["offscreen"]);
+    }
+  });
+
+  test("after Ardia said hello, the call is never sent twice", async () => {
+    const { answer, opened } = await failing("EPIPE", true);
+    expect(answer).toBeInstanceOf(ControlRefused);
+    expect(answer).not.toBeInstanceOf(NotConnected);
+    expect(opened).toBe(1);
   });
 });
 

@@ -75,7 +75,7 @@ class ControlConn {
     private readonly servedBy: number | null = null,
   ) {
     this.socket = net.connect(file);
-    this.socket.on("error", (error) => this.failAll(this.connected ? new ControlRefused("unreachable", error.message) : connectFailure(error)));
+    this.socket.on("error", (error) => this.failAll(this.greeted || (this.connected && !turnedAway(error)) ? new ControlRefused("unreachable", error.message) : connectFailure(error)));
     this.socket.on("end", () => this.failAll(new ControlRefused("unreachable", "the control socket closed")));
     this.socket.on("close", () => {
       this.failAll(new ControlRefused("unreachable", "the control socket closed"));
@@ -529,7 +529,11 @@ export class SocketFull extends NotConnected {
 }
 
 export function connectFailure(error: Error): NotConnected {
-  return (error as NodeJS.ErrnoException).code === "ECONNRESET" ? new SocketFull() : new NotConnected(error.message);
+  return turnedAway(error) ? new SocketFull() : new NotConnected(error.message);
+}
+
+function turnedAway(error: Error): boolean {
+  return ["ECONNRESET", "EPIPE"].includes((error as NodeJS.ErrnoException).code ?? "");
 }
 
 function servingPid(fd: unknown): number | null {
