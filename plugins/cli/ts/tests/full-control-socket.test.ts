@@ -6,6 +6,7 @@ import path from "node:path";
 import "./libc-loaded.ts";
 import { offscreenRefusal } from "../src/browse/commands/settings.ts";
 import { Unreachable } from "../src/browse/daemon-errors.ts";
+import { Cancelled, withSignal } from "../src/browse/cdp/cancel.ts";
 import { connectFailure, ControlRefused, controlCall, NotConnected, resetControlPool, SocketFull } from "../src/browse/state/apptabs.ts";
 
 const FULL_LINE = '{"id":null,"error":{"code":"refused","message":"Too many programs are connected to Ardia or waiting to be let in. Try again in a minute."}}\n';
@@ -68,6 +69,24 @@ describe("a control socket with no free connection", () => {
     expect((error as Error).message).toContain("Too many programs are connected");
     expect(performance.now() - started).toBeLessThan(3000);
     expect(app.asked).toEqual([]);
+  });
+
+  test("cleanup that opted out of cancellation still waits for a connection", async () => {
+    const app = await fullUntil(350);
+    const stopped = new AbortController();
+    stopped.abort();
+    expect(await withSignal(stopped.signal, () => controlCall(app.file, null, "close_tab", { tab: "tab-1" }, 5, null))).toEqual({ ok: true });
+    expect(app.asked).toEqual(["close_tab"]);
+  });
+
+  test("cancelling a call ends its wait for a connection", async () => {
+    const app = await fullUntil(60_000);
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(), 250);
+    const started = performance.now();
+    const error = await controlCall(app.file, null, "offscreen", { tab: "tab-1" }, 10, stop.signal).catch((thrown: unknown) => thrown);
+    expect(error).toBeInstanceOf(Cancelled);
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 
   test("a short call never waits past its own timeout", async () => {

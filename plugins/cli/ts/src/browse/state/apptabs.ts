@@ -577,7 +577,7 @@ export async function controlCall(
     } catch (error) {
       if (!(error instanceof SocketFull) || signal?.aborted || performance.now() + FULL_RETRY_MS >= giveUp) throw error;
     }
-    await sleep(FULL_RETRY_MS / 1000);
+    await sleep(FULL_RETRY_MS / 1000, signal);
   }
 }
 
