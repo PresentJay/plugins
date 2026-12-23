@@ -1455,7 +1455,9 @@ can't be saved (`flow_not_get`), and GraphQL over GET works only when its URL va
   origin, a header other than a CORS-safelisted `accept`, a param name, example or item field that isn't a short
   identifier or value, a description over 120 characters or with a line break, a step command that isn't a short list
   of words, or a missing output request.
-- **`flow run <name> [--param k=v]… [--fields a,b.c] [--where f=v]… [--limit n] [--site s] [--timeout 60s]`.**
+- **`flow run <name> [--param k=v]… [--fields a,b.c] [--where f=v]… [--limit n] [--site s] [--timeout 60s] [--get-only]`.**
+  Use `--get-only` in unattended runs to refuse action flows and `--replay` before opening or using a page, even
+  with `--yes` (`flow_not_get`). Request flows still use the existing GET path and normal page loading.
   Unknown params fail with the list of real ones; a param with no example must be given. Values are encoded for where
   they land, and the filled URL must still parse and sit on a listed origin (`off_site`). The request is sent with
   `fetch(url, {method: "GET", credentials: "include", cache: "no-store", redirect: "manual"})` with no header but the

@@ -321,6 +321,9 @@ export async function replayFlow(ctx: Ctx, root: string, flow: Json, values: Rec
 
 export async function run(ctx: Ctx, root: string, flow: Json, options: Record<string, unknown>): Promise<Result> {
   const replaying = flow["kind"] === "actions" || Boolean(options["replay"]);
+  if (replaying && options["get_only"]) {
+    throw new BrowseError("--get-only runs a saved GET request and cannot replay page actions", null, "flow_not_get");
+  }
   const values = resolveParams(flow, parseParams(options["param"] as string[] | undefined), replaying);
   if (replaying && needsConfirmation(flow) && !options["yes"]) {
     throw new BrowseError(`${flow["name"]} replays clicks and forms on ${flow["site"]}, which may change things there; nothing was run. Run it again with --yes once the user wants that done`, null, "flow_writes");
