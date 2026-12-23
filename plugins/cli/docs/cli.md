@@ -221,9 +221,10 @@ arguments, where its parser reads them; `browse` takes `--port`, `--ws`, `--data
 
 A bare number given to `--timeout` is seconds: `ardia call --timeout 60`, `ardia on --timeout 60` and, since
 ardia#12617, every browse command whose help shows `30s` or `2m` (`script`, `repl`, `eval`, `cdp`, `cdp wait`, `tool`,
-`flow run`, `record --timeout`/`--idle`, `perf --duration`, `read-urls`). Those also take `500ms`, `30s` and `2m`. A
-bare number above 600 is refused with "Add a unit: 90000ms for milliseconds, or 30s, 2m", since it was most likely
-written for the milliseconds these commands used to read, so no older call silently waits a different time. MCP's
+`flow run`, `record --timeout`/`--idle`, `perf --duration`). Those also take `500ms`, `30s` and `2m`. A bare number
+above 600 keeps the milliseconds these commands used to read, so an older call waits as long as it always did, and
+says so once on stderr (`read as 60000ms; write 60s`), never on stdout and not with `--json`. `read-urls --timeout`
+has always been seconds, from 1 to 60 (a number outside is moved to the nearest end), and takes no unit. MCP's
 `timeoutMs` passes `--timeout <n>ms`. `wait`, `read`, `read --scroll` and `ardia mcp --timeout` keep agent-browser's
 milliseconds, and `--idle-timeout` keeps raw milliseconds, as their help says.
 
@@ -3153,6 +3154,14 @@ at; `ts/tests/oracle-fixtures.ts` loads them): argparse on macOS and Linux, the 
 `m3-pure-linux.json` where Linux's libm gives `random.gauss` other digits), the scrubber, JSON redaction,
 `read --http`'s charset and network cases, and the rest. `bun run typecheck` and `bun run typecheck:harness` type-check
 the program and the browse harness.
+
+**Old calls keep their old answers.** `ts/tests/old-calls/` runs a fixed list of calls that worked in 0.11.0 against
+headless Chrome and compares stdout, the exit code and `--json` with `expected.json`, which holds what the program
+built from the tag `cli-v0.11.0` answered. It runs the list a third time with `ARDIA_HOST` and a leftover
+`remote-hosts.json` set, which must change nothing. New behavior needs a new flag or name; a change made on purpose is
+named in `calls.ts` (`accepted`, `addedJson`), never stored over the old answer. `ARDIA_M3_CHROME=<chrome> bun
+tests/old-calls/capture.ts` builds the tag and writes the file again, and stops if an answer changes between two runs.
+On CI it uses the runner's own Chrome; elsewhere set `ARDIA_M3_CHROME`, or it's skipped.
 
 CI (`.github/workflows/cli.yml`) runs on every pull request, where `route` skips the rest when nothing under
 `plugins/cli` changed but its docs and `bench`, and on pushes to `main` that touch `plugins/cli`:

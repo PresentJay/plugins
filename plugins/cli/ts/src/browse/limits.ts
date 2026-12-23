@@ -13,7 +13,8 @@ export const MAX_GIVEN = 24 * 3600.0;
 export const MAX_DEADLINE = 9.2e9;
 export const MAX_COMMAND_LIMIT = MAX_DEADLINE - 2 * MAX_GIVEN;
 const UNITS: Readonly<Record<string, number>> = { ms: 0.001, s: 1, m: 60 };
-export const BARE_SECONDS: ReadonlySet<string> = new Set(["script", "eval", "cdp", "tool", "flow", "record", "read-urls"]);
+export const MAX_BARE_SECONDS = 600.0;
+export const BARE_SECONDS: ReadonlySet<string> = new Set(["script", "eval", "cdp", "tool", "flow", "record"]);
 
 export type BareUnit = "ms" | "s";
 
@@ -42,9 +43,15 @@ export function isPlainNumber(text: string): boolean {
 export function unclampedSecondsOf(text: string | null | undefined, bare: BareUnit = "ms"): number | undefined {
   if (!text) return undefined;
   const body = trimSpace(text);
-  const unit = ["ms", "s", "m"].find((suffix) => body.endsWith(suffix)) ?? bare;
-  const digits = plainDecimal(body.endsWith(unit) ? body.slice(0, -unit.length) : body);
-  return digits === undefined ? undefined : Number(digits) * (UNITS[unit] as number);
+  const given = ["ms", "s", "m"].find((suffix) => body.endsWith(suffix));
+  const digits = plainDecimal(given === undefined ? body : body.slice(0, -given.length));
+  if (digits === undefined) return undefined;
+  const unit = given ?? (bare === "s" && isOldMillis(Number(digits)) ? "ms" : bare);
+  return Number(digits) * (UNITS[unit] as number);
+}
+
+export function isOldMillis(bareNumber: number): boolean {
+  return bareNumber > MAX_BARE_SECONDS;
 }
 
 export function secondsOf(text: string | null | undefined, bare: BareUnit = "ms"): number | undefined {
@@ -88,6 +95,7 @@ function unboundedCommandLimit(name: string, argv: readonly string[], timeout: n
     return atLeast(COMMAND_LIMIT, (given || plain || timeout) + LIMIT_MARGIN);
   }
   if (name === "script") return (given || SCRIPT_DEFAULT) + LIMIT_MARGIN;
+  if (name === "read-urls") return COMMAND_LIMIT;
   return atLeast(own(LONG_COMMANDS, name) ?? COMMAND_LIMIT, (given || 0) + LIMIT_MARGIN);
 }
 

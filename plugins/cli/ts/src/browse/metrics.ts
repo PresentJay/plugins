@@ -101,6 +101,7 @@ export class Metrics {
   failedStepCommand: string | null = null;
   failedStepCodeKept = false;
   display: DisplayImage[] | null = null;
+  readonly oldMillis = new Set<number>();
 
   constructor(
     readonly name: string,
@@ -129,6 +130,17 @@ export function begin<T>(request: MetricsRequest, run: (metrics: Metrics) => T):
 
 export function active(): Metrics | undefined {
   return current.getStore();
+}
+
+export function noteOldMillis(number: number): void {
+  current.getStore()?.oldMillis.add(number);
+}
+
+export function oldMillisNote(numbers: ReadonlySet<number>): string {
+  if (numbers.size === 0) return "";
+  const read = [...numbers].map((number) => `${number}ms`).join(", ");
+  const write = [...numbers].map((number) => (number % 1000 === 0 ? `${number / 1000}s` : `${number}ms`)).join(", ");
+  return `read as ${read}; write ${write}\n`;
 }
 
 export function reportingAllowed(): boolean {

@@ -41,7 +41,6 @@ const MAX_REQUEST_BYTES = 16 * 1024 * 1024;
 const FALLBACK_DEADLINE_S = 960;
 const PLUGIN_REFUSED = 77;
 const USAGE_STATUS = 2;
-export const ORPHAN_CHECK_INTERVAL_MS = 30_000;
 
 export const MCP_HELP = `Usage: ardia [--port N] [--session S] mcp [--read-only] [--port N] [--session S] [--namespace NS] [--data-dir DIR] [--agent NAME] [--title TEXT] [--idle-timeout MS] [--socket PATH]
 
@@ -880,36 +879,6 @@ export function mcpManageMain(parsed: ManageCall | { error: string }): number {
   return manageMain(parsed.manage, (text) => process.stdout.write(text));
 }
 
-export function parentAlive(initialPpid: number, currentPpid: number = process.ppid, probe: (pid: number) => boolean = (pid) => {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException)?.code !== "ESRCH";
-  }
-}): boolean {
-  if (initialPpid <= 1) return true;
-  if (currentPpid <= 1 || currentPpid !== initialPpid) return false;
-  return probe(initialPpid);
-}
-
-export function startOrphanWatchdog(
-  initialPpid: number,
-  intervalMs: number,
-  onOrphan: () => void,
-  check: () => boolean = () => parentAlive(initialPpid),
-): () => void {
-  if (initialPpid <= 1 || intervalMs <= 0) return () => undefined;
-  const timer = setInterval(() => {
-    if (!check()) {
-      clearInterval(timer);
-      onOrphan();
-    }
-  }, intervalMs);
-  timer.unref();
-  return () => clearInterval(timer);
-}
-
 export function lifecycleLog(event: "startup" | "shutdown", fields: Record<string, unknown>): string {
   return `${JSON.stringify({ event, source: "ardia-mcp", pid: process.pid, ppid: process.ppid, timestamp: new Date().toISOString(), ...fields })}\n`;
 }
@@ -961,7 +930,6 @@ export async function mcpMain(parsed: McpArgs | { error: string }): Promise<numb
     lifecycleLog("startup", {
       readOnly: parsed.readOnly,
       replIdleTimeoutMs,
-      orphanCheckIntervalMs: ORPHAN_CHECK_INTERVAL_MS,
     }),
   );
   const session = serveStdio(server, process.stdin, (bytes) => new Promise((resolve, reject) => process.stdout.write(bytes, (error) => (error ? reject(error) : resolve()))));
@@ -969,7 +937,6 @@ export async function mcpMain(parsed: McpArgs | { error: string }): Promise<numb
     shutdownReason = reason;
     session.stop();
   };
-  const stopWatchdog = startOrphanWatchdog(process.ppid, ORPHAN_CHECK_INTERVAL_MS, stopWith("parent-exited"));
   process.once("SIGTERM", stopWith("sigterm"));
   process.once("SIGINT", stopWith("sigint"));
   process.once("SIGHUP", stopWith("sighup"));
@@ -977,7 +944,6 @@ export async function mcpMain(parsed: McpArgs | { error: string }): Promise<numb
   try {
     await session.done;
   } finally {
-    stopWatchdog();
     daemon.close();
     stderr(lifecycleLog("shutdown", { reason: shutdownReason, exitCode: 0 }));
   }
