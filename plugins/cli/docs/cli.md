@@ -235,7 +235,7 @@ Every option that takes a time takes `500ms`, `30s` and `2m`. A bare number mean
 | `record --timeout`, `record --idle` | milliseconds | above 0; `--timeout` at most 10 min |
 | `wait --timeout`, `wait <ms>` | milliseconds | at most one day |
 | `read --timeout`, `read --scroll --timeout` | milliseconds | above 0 |
-| `read-urls --timeout` | seconds | 1 to 60 s; one outside is moved to the nearest end |
+| `read-urls --timeout` | seconds | 1 to 60 s; less than 1 counts as 1, more than 60 as 60 |
 | `mouse click-batch` and `stroke --delay` | milliseconds | 0 to 1000 |
 | `--idle-timeout`, `ardia mcp --timeout` and `--idle-timeout`, `AGENT_BROWSER_DEFAULT_TIMEOUT` | milliseconds | |
 | `ardia call --timeout`, `ardia on --timeout` | seconds | at most 600 s, at most a day |

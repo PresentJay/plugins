@@ -67,7 +67,10 @@ async function launch(file: string, folder: string): Promise<Chrome> {
   const portFile = path.join(profile, "DevToolsActivePort");
   const deadline = performance.now() + 60_000;
   while (!fs.existsSync(portFile) || !fs.readFileSync(portFile, "utf8").includes("\n")) {
-    if (performance.now() > deadline) throw new Error(`${file} never opened its DevTools port`);
+    if (performance.now() > deadline) {
+      stop({ child, port: 0 });
+      throw new Error(`${file} never opened its DevTools port`);
+    }
     await Bun.sleep(50);
   }
   return { child, port: Number(fs.readFileSync(portFile, "utf8").split("\n")[0]) };
@@ -113,10 +116,19 @@ export class Rig {
         return new Response("no", { status: 404 });
       },
     });
-    const chrome = await launch(chromeFile, root);
-    const version = (await (await fetch(`http://127.0.0.1:${chrome.port}/json/version`)).json()) as { Browser: string };
-    stop(chrome);
-    return new Rig(root, chromeFile, site, relay, version.Browser, counters);
+    let chrome: Chrome | undefined;
+    try {
+      chrome = await launch(chromeFile, root);
+      const version = (await (await fetch(`http://127.0.0.1:${chrome.port}/json/version`)).json()) as { Browser: string };
+      return new Rig(root, chromeFile, site, relay, version.Browser, counters);
+    } catch (error) {
+      site.stop(true);
+      relay.stop(true);
+      throw error;
+    } finally {
+      if (chrome !== undefined) stop(chrome);
+      fs.rmSync(path.join(root, "chrome"), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
   }
 
   get siteUrl(): string {

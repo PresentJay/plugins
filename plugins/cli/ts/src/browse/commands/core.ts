@@ -625,10 +625,10 @@ export function describeRedirect(requested: string | null, landed: string): { re
     reqUrl = new URL(requested);
     endUrl = new URL(landed);
   } catch {
-    return requested !== landed ? { requestedUrl: requested, redirected: true, notice: `→ Redirected from ${requested} to ${landed}` } : null;
+    return requested !== landed ? { requestedUrl: requested, redirected: true, notice: neutralize(`→ Redirected from ${requested} to ${landed}`) } : null;
   }
   if (reqUrl.protocol !== "http:" && reqUrl.protocol !== "https:") {
-    return reqUrl.href !== endUrl.href ? { requestedUrl: requested, redirected: true, notice: `→ Redirected from ${requested} to ${landed}` } : null;
+    return reqUrl.href !== endUrl.href ? { requestedUrl: requested, redirected: true, notice: neutralize(`→ Redirected from ${requested} to ${landed}`) } : null;
   }
   const sameOrigin = reqUrl.origin === endUrl.origin;
   const normPath = (path: string) => (path === "" ? "/" : path);
@@ -639,7 +639,7 @@ export function describeRedirect(requested: string | null, landed: string): { re
   return {
     requestedUrl: requested,
     redirected: true,
-    notice: `→ Redirected from ${requested} to ${landed}`,
+    notice: neutralize(`→ Redirected from ${requested} to ${landed}`),
   };
 }
 

@@ -447,11 +447,11 @@ static bool parse_seconds_ms_strict(const char *s, bool bare_seconds, int64_t *o
   char *end = NULL;
   errno = 0;
   double v = strtod(tmp, &end);
-  if (errno != 0 || end != tmp + len || !isfinite(v) || !(v >= 0.0 && v <= 86400000.0)) return false;
+  if (errno != 0 || end != tmp + len || !isfinite(v) || v < 0.0) return false;
   if (bare && bare_seconds && v <= MAX_BARE_SECONDS) mult = 1000.0;
   double ms = v * mult;
-  if (!isfinite(ms) || !(ms >= 0.0 && ms <= 86400000.0)) return false;
-  *out_ms = (int64_t)ms;
+  if (!isfinite(ms)) return false;
+  *out_ms = ms > MAX_GIVEN_MS ? (int64_t)MAX_GIVEN_MS : (int64_t)ms;
   return true;
 }
 

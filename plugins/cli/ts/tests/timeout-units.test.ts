@@ -140,6 +140,8 @@ int main(int argc, char **argv) {
     for (const argv of [["wait", "300s"], ["wait", "10m"], ["wait", "--text", "10m"], ["wait", "#a", "--text", "400000"]]) {
       expect(Number(spawnSync(program, argv, { encoding: "utf8", timeout: 5_000 }).stdout), argv.join(" ")).toBeCloseTo((answerDeadline(argv, 25000n) as number) * 1000, -1);
     }
+    const twoDays = spawnSync(program, ["tool", "slow", "--timeout", "172800000"], { encoding: "utf8", timeout: 5_000 });
+    expect(Number(twoDays.stdout)).toBe((300 + 86400 + 30 + 30) * 1000);
   } finally {
     t.done();
   }

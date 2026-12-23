@@ -255,7 +255,8 @@ function takeTopLevelFlags(argv: string[]): { argv: string[]; agent?: string; ti
 async function refuseRemote(argv: string[], message: string): Promise<number> {
   const { jsonIntentOfArgv } = await import("./browse/args.ts");
   const end = argv.indexOf("--");
-  const json = jsonIntentOfArgv(argv) || argv.slice(0, end < 0 ? argv.length : end).includes("--json");
+  const words = argv.slice(0, end < 0 ? argv.length : end);
+  const json = words.includes("browse") ? jsonIntentOfArgv(argv) : words.includes("--json");
   try {
     if (json) writeSync(1, `${JSON.stringify({ success: false, data: null, error: message, code: "unsupported" })}\n`);
     else writeSync(2, `${message}\n`);

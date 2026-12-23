@@ -56,6 +56,7 @@ extern char **environ;
 #define STDIO_CONNECT_STEP_MS 10
 #define DEFAULT_TIMEOUT_MS 25000
 #define MAX_BARE_SECONDS 600.0
+#define MAX_GIVEN_MS 86400000.0
 #define MAX_WALK 24
 #define STDIO_MAX_INFLIGHT 64
 #define STDIO_STDOUT_HIGH_WATER (4u * 1024u * 1024u)

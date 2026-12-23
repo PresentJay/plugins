@@ -76,6 +76,8 @@ describe.skipIf(chrome === undefined)(`calls that worked in ${TAG} answer the sa
         const json = await rig.run(PROGRAM, [...argv, "--json"], place);
         expect({ argv, exit: json.exit, out: JSON.parse(json.out), err: json.err }).toEqual({ argv, exit: 2, out: { success: false, data: null, error: REMOTE_UNAVAILABLE, code: "unsupported" }, err: "" });
       }
+      const plain = await rig.run(PROGRAM, ["--host", "studio", "browse", "--json", "--json=false", "get", "title"], place);
+      expect({ exit: plain.exit, out: plain.out, err: plain.err }).toEqual({ exit: 2, out: "", err: `${REMOTE_UNAVAILABLE}\n` });
       expect(fs.readFileSync(hosts, "utf8")).toBe(before);
       expect(rig.relayRequests).toBe(0);
       const here = await rig.run(PROGRAM, ["--host", "local", "windows"], place);
