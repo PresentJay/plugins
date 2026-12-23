@@ -1,5 +1,6 @@
 export const TAG = "cli-v0.11.0";
 export const SECONDS_NOW = "a bare number up to 600 is seconds since 0.12.0 (#353); 0.11.0 read it as milliseconds";
+export const UNITS_NOW = "500ms, 30s and 2m work wherever a time is taken since 0.12.1; 0.11.0 refused them here";
 export const REDIRECT_FIELDS = "open and tab new --json also name the address asked for and that it redirected (#355)";
 
 export type Call = {
@@ -18,20 +19,24 @@ const UNDER_THE_LIMIT = TIMES.filter((value) => value !== "600001");
 const SLOW = "new Promise((resolve) => setTimeout(() => resolve('done'), 700))";
 
 function noteOf(value: string): string | undefined {
-  const number = /^\d+$/u.test(value) ? Number(value) : 0;
-  if (number <= 600 || number > 600_000) return undefined;
+  if (!/^\d+$/u.test(value)) return undefined;
+  const number = Number(value);
+  if (number <= 600) return `read as ${value}s; write ${value}s or ${value}ms`;
   return `read as ${value}ms; write ${number % 1000 === 0 ? `${number / 1000}s` : `${value}ms`}`;
 }
 
-function timed(name: string, argvOf: (value: string) => string[], options: { finishes?: boolean; noted?: boolean; times?: string[] } = {}): Call[] {
-  return (options.times ?? TIMES).map((value) => {
-    const note = options.noted === false ? undefined : noteOf(value);
-    return {
-      id: `${name} ${value}`,
-      argv: argvOf(value),
-      ...(note !== undefined ? { note } : {}),
-      ...(options.finishes === true && (value === "60" || value === "600") ? { accepted: { why: SECONDS_NOW, sameAs: `${name} 60000` } } : {}),
-    };
+type Reading = { finishes?: boolean; noted?: boolean; unitsAre?: string; times?: string[] };
+
+function timed(name: string, argvOf: (value: string) => string[], reading: Reading = {}): Call[] {
+  return (reading.times ?? TIMES).map((value) => {
+    const note = reading.noted === true && value !== "600001" ? noteOf(value) : undefined;
+    const accepted =
+      reading.finishes === true && (value === "60" || value === "600")
+        ? { why: SECONDS_NOW, sameAs: `${name} 60000` }
+        : reading.unitsAre !== undefined && /[a-z]$/u.test(value)
+          ? { why: UNITS_NOW, sameAs: `${name} ${reading.unitsAre}` }
+          : undefined;
+    return { id: `${name} ${value}`, argv: argvOf(value), ...(note !== undefined ? { note } : {}), ...(accepted !== undefined ? { accepted } : {}) };
   });
 }
 
@@ -117,6 +122,7 @@ export function groups(site: string): Group[] {
         { id: "repl keeps focusTab", argv: ["repl", "-e", "[focusTab, keepTabs, checkLayout()]"] },
         { id: "repl assigns openOrAttachTab", argv: ["repl", "-e", "openOrAttachTab = 9; openOrAttachTab"] },
         { id: "batch", argv: ["batch", "get title", "get url", "snapshot", "snapshot"] },
+        { id: "script sleeps and cdp with a timeout", argv: ["script", "-e", "await sleep(50); return (await page.cdp('Runtime.evaluate', { expression: '1 + 1' }, { timeout: 500 })).result.value"] },
         { id: "script error", argv: ["script", "-e", "throw new Error('no')"] },
       ],
     },
@@ -132,25 +138,25 @@ export function groups(site: string): Group[] {
     },
     {
       name: "script-timeout",
-      calls: [{ id: "script timeout page", argv: ["open", `${site}/plain`] }, ...timed("script --timeout", (value) => ["script", "--timeout", value, "-e", "await sleep(700); return 'done'"], { finishes: true })],
+      calls: [{ id: "script timeout page", argv: ["open", `${site}/plain`] }, ...timed("script --timeout", (value) => ["script", "--timeout", value, "-e", "await sleep(700); return 'done'"], { finishes: true, noted: true })],
     },
     {
       name: "repl-timeout",
-      calls: [{ id: "repl timeout page", argv: ["open", `${site}/plain`] }, ...timed("repl --timeout", (value) => ["repl", "--timeout", value, "-e", "await sleep(700); 'done'"], { finishes: true })],
+      calls: [{ id: "repl timeout page", argv: ["open", `${site}/plain`] }, ...timed("repl --timeout", (value) => ["repl", "--timeout", value, "-e", "await sleep(700); 'done'"], { finishes: true, noted: true })],
     },
     {
       name: "eval-timeout",
-      calls: [{ id: "eval timeout page", argv: ["open", `${site}/plain`] }, ...timed("eval --timeout", (value) => ["eval", "--timeout", value, SLOW], { finishes: true })],
+      calls: [{ id: "eval timeout page", argv: ["open", `${site}/plain`] }, ...timed("eval --timeout", (value) => ["eval", "--timeout", value, SLOW], { finishes: true, noted: true })],
     },
     {
       name: "cdp-timeout",
       calls: [
         { id: "cdp timeout page", argv: ["open", `${site}/plain`] },
         { id: "cdp", argv: ["cdp", "Runtime.evaluate", "--param", "expression=1"] },
-        ...timed("cdp --timeout", (value) => ["cdp", "Runtime.evaluate", "--params", JSON.stringify({ expression: SLOW, awaitPromise: true, returnByValue: true }), "--timeout", value], { finishes: true }),
+        ...timed("cdp --timeout", (value) => ["cdp", "Runtime.evaluate", "--params", JSON.stringify({ expression: SLOW, awaitPromise: true, returnByValue: true }), "--timeout", value], { finishes: true, noted: true }),
         { id: "cdp Page.enable", argv: ["cdp", "Page.enable"] },
         { id: "cdp reload", argv: ["cdp", "Page.navigate", "--param", `url=${site}/quiet`] },
-        ...timed("cdp wait --timeout", (value) => ["cdp", "wait", "Page.frameNavigated", "--since", "0", "--timeout", value]),
+        ...timed("cdp wait --timeout", (value) => ["cdp", "wait", "Page.frameNavigated", "--since", "0", "--timeout", value], { noted: true }),
       ],
     },
     {
@@ -158,10 +164,14 @@ export function groups(site: string): Group[] {
       calls: [
         ...timed("perf --duration", (value) => ["perf", "trace", "--duration", value], { times: UNDER_THE_LIMIT }),
         { id: "other timeouts page", argv: ["open", `${site}/plain`] },
-        ...timed("tool --timeout", (value) => ["tool", "nosuch", "{}", "--yes", "--timeout", value], { times: UNDER_THE_LIMIT }),
-        ...timed("read-urls --timeout", (value) => ["read-urls", `${site}/plain`, `${site}/board`, "--timeout", value], { noted: false }),
-        ...timed("read --timeout", (value) => ["read", "--timeout", value], { noted: false }),
-        ...timed("wait --timeout", (value) => ["wait", "h1", "--timeout", value], { noted: false }),
+        ...timed("tool --timeout", (value) => ["tool", "nosuch", "{}", "--yes", "--timeout", value], { noted: true, times: UNDER_THE_LIMIT }),
+        ...timed("read-urls --timeout", (value) => ["read-urls", `${site}/plain`, `${site}/board`, "--timeout", value], { unitsAre: "60000" }),
+        ...timed("read --timeout", (value) => ["read", "--timeout", value]),
+        ...timed("read a page --timeout", (value) => ["read", `${site}/board`, "--tabs", "--timeout", value], { unitsAre: "60000", times: ["1500", "60000", "600000", "30s"] }),
+        ...timed("read --scroll --timeout", (value) => ["read", "--scroll", "--timeout", value], { unitsAre: "60000", times: ["1500", "60000", "600000", "30s"] }),
+        { id: "wait 500", argv: ["wait", "500"] },
+        { id: "wait 500ms", argv: ["wait", "500ms"], accepted: { why: UNITS_NOW, sameAs: "wait 500" } },
+        ...timed("wait --timeout", (value) => ["wait", "h1", "--timeout", value], { unitsAre: "60000" }),
       ],
     },
     {
@@ -170,7 +180,8 @@ export function groups(site: string): Group[] {
         ...timed("record --timeout", (value) => ["record", "--here", "--timeout", value], { times: UNDER_THE_LIMIT }),
         ...timed("record --idle", (value) => ["record", "--here", "--idle", value], { times: UNDER_THE_LIMIT }),
         { id: "record page", argv: ["open", `${site}/plain`] },
-        { id: "record for 1500", argv: ["record", "--here", "--timeout", "1500"], note: "read as 1500ms; write 1500ms" },
+        { id: "record for 1500", argv: ["record", "--here", "--timeout", "1500"] },
+        { id: "record for 500", argv: ["record", "--here", "--timeout", "500"] },
       ],
     },
     {
@@ -178,7 +189,7 @@ export function groups(site: string): Group[] {
       calls: [
         { id: "flow page", argv: ["open", `${site}/items`] },
         { id: "flow save", argv: ["flow", "save", "items"] },
-        ...timed("flow run --timeout", (value) => ["flow", "run", "items", "--timeout", value], { times: UNDER_THE_LIMIT }),
+        ...timed("flow run --timeout", (value) => ["flow", "run", "items", "--timeout", value], { noted: true, times: UNDER_THE_LIMIT }),
         { id: "flow run --timeout 0", argv: ["flow", "run", "items", "--timeout", "0"] },
       ],
     },
@@ -189,6 +200,7 @@ export function groups(site: string): Group[] {
         { id: "ardia tabs", argv: ["tabs"], top: true },
         { id: "ardia call windows", argv: ["call", "windows"], top: true },
         { id: "ardia call with a timeout", argv: ["call", "windows", "--timeout", "60"], top: true },
+        { id: "ardia call with a unit", argv: ["call", "windows", "--timeout", "30s"], top: true, accepted: { why: UNITS_NOW, sameAs: "ardia call with a timeout" } },
         { id: "ardia call an unknown method", argv: ["call", "nosuch.method"], top: true },
         { id: "ardia with an unknown command", argv: ["nosuchcommand"], top: true },
         { id: "ardia commands", argv: ["commands"], top: true },

@@ -226,9 +226,14 @@
     return out;
   };
   const MAX_STEP_TIMEOUT_MS = 600000;
+  const UNIT_TIME = /^\s*([0-9]+(?:\.[0-9]+)?)(ms|s|m)\s*$/;
+  const millisOf = (value) => {
+    const found = typeof value === "string" ? UNIT_TIME.exec(value) : null;
+    return found === null ? value : Number(found[1]) * (found[2] === "ms" ? 1 : found[2] === "s" ? 1000 : 60000);
+  };
   const stepTimeout = (options, label) => {
     if (!plainObject(options) || options.timeout === undefined || options.timeout === null) return null;
-    const ms = options.timeout;
+    const ms = millisOf(options.timeout);
     if (typeof ms !== "number" || !Number.isFinite(ms) || ms <= 0 || ms > MAX_STEP_TIMEOUT_MS) {
       throw new TypeError(`${label} takes timeout as milliseconds above 0 and up to ${MAX_STEP_TIMEOUT_MS}, not ${typeof ms === "string" ? JSON.stringify(ms) : String(ms)}`);
     }
@@ -988,7 +993,7 @@
         argv.push(...flags(opts, { format: "--format", landscape: "--landscape" }));
         return pBrowse(argv).then((answer) => answer.data);
       },
-      waitForTimeout: (ms) => request("sleep", bind({ ms: Number(ms) || 0 })).then(() => undefined),
+      waitForTimeout: (ms) => request("sleep", bind({ ms: Number(millisOf(ms)) || 0 })).then(() => undefined),
       waitForFunction: (fn, argOrOpts, maybeOpts) => {
         let expr;
         let opts;
@@ -1210,7 +1215,7 @@
       const has = (value) => fold(value).includes(fold(wanted));
       const receipt = slot.receipt;
       if (!options.selector && receipt && has(receipt.changedText)) return true;
-      const deadline = Date.now() + Math.min(Math.max(Number(options.timeout) || 0, 0), 600000);
+      const deadline = Date.now() + Math.min(Math.max(Number(millisOf(options.timeout)) || 0, 0), 600000);
       let seen = "";
       for (;;) {
         seen = String((options.selector ? await pApi.innerText(options.selector) : await pBrowse("get", "text", "body").then(data("text"))) || "");
@@ -1352,7 +1357,7 @@
       const name = String(event ?? "");
       if (!WAIT_EVENTS.includes(name)) throw new TypeError(`page.waitForEvent() takes ${WAIT_EVENTS.map((item) => JSON.stringify(item)).join(", ")}, like page.waitForEvent("popup")`);
       const opts = typeof options === "function" ? { predicate: options } : typeof options === "number" ? { timeout: options } : plainObject(options) ? options : {};
-      const limit = Number(opts.timeout);
+      const limit = Number(millisOf(opts.timeout));
       const span = Number.isFinite(limit) && limit > 0 ? limit : WAIT_EVENT_DEFAULT_MS;
       const deadline = Date.now() + span;
       const expired = () => {
@@ -1500,8 +1505,8 @@
           if (!Number.isFinite(parsedMax) || parsedMax < 1) throw new TypeError("page.paginateAll(): maxPages must be at least 1");
         }
         const maxPages = Math.max(1, Math.min(100, Math.trunc(options.maxPages === undefined ? 10 : Number(options.maxPages))));
-        const waitMs = Math.max(0, Math.min(30_000, Number(options.waitMs) || 0));
-        const changeTimeoutMs = Math.max(0, Math.min(30_000, options.changeTimeoutMs === undefined ? 2000 : Number(options.changeTimeoutMs) || 0));
+        const waitMs = Math.max(0, Math.min(30_000, Number(millisOf(options.waitMs)) || 0));
+        const changeTimeoutMs = Math.max(0, Math.min(30_000, options.changeTimeoutMs === undefined ? 2000 : Number(millisOf(options.changeTimeoutMs)) || 0));
         const extract = options.extract;
         const nextSpec = options.next;
         if (!extract) throw new TypeError("page.paginateAll() requires an extract selector, { selector, fields }, or function");
@@ -1629,7 +1634,7 @@
     if (tracker) pageTrackers.set(proxy, tracker);
     return proxy;
   };
-  const sleep = (ms) => request("sleep", { ms: Number(ms) || 0 }).then(() => undefined);
+  const sleep = (ms) => request("sleep", { ms: Number(millisOf(ms)) || 0 }).then(() => undefined);
   const tabIdOf = (tab) => String(plainObject(tab) || isPageHandle(tab) ? tab.tabId ?? tab.id ?? tab.targetId ?? "" : tab);
   const tabTargetOrId = (tab) => String(plainObject(tab) || isPageHandle(tab) ? tab.targetId ?? tab.tabId ?? tab.id ?? "" : tab);
   const dropManaged = (tab) => {

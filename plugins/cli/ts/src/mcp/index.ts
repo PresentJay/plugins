@@ -24,6 +24,7 @@ import { stripLoneSurrogates } from "../browse/untrusted.ts";
 import { DEFAULT_REPL_IDLE_TIMEOUT_MS, McpServer, serveStdio } from "./server.ts";
 import type { Daemon, DaemonAnswer, DaemonRequest } from "./tools.ts";
 import { formatG } from "../util/numbers.ts";
+import { unitMillis } from "../util/duration.ts";
 
 const VALUE_FLAGS: Readonly<Record<string, string>> = {
   "--port": "port",
@@ -42,7 +43,7 @@ const FALLBACK_DEADLINE_S = 960;
 const PLUGIN_REFUSED = 77;
 const USAGE_STATUS = 2;
 
-export const MCP_HELP = `Usage: ardia [--port N] [--session S] mcp [--read-only] [--port N] [--session S] [--namespace NS] [--data-dir DIR] [--agent NAME] [--title TEXT] [--idle-timeout MS] [--socket PATH]
+export const MCP_HELP = `Usage: ardia [--port N] [--session S] mcp [--read-only] [--port N] [--session S] [--namespace NS] [--data-dir DIR] [--agent NAME] [--title TEXT] [--timeout T] [--idle-timeout T] [--socket PATH]
 
 Runs a Model Context Protocol server on stdin/stdout (newline-delimited JSON-RPC or Content-Length framing)
 that drives the Ardia browser through the browse daemon, with browser_profiles, browser_repl and browser_act
@@ -54,6 +55,8 @@ that drives the Ardia browser through the browse daemon, with browser_profiles, 
 
 --read-only restricts the server to read-only inspection tools (browser_profiles, browser_read).
 --socket PATH talks to an already running daemon socket instead of starting one.
+--timeout and --idle-timeout take 500ms, 30s or 2m; a plain number is milliseconds. --idle-timeout forgets the REPL's
+variables after that long without a call; without it they stay.
 `;
 
 export const MANAGE_ACTIONS: ReadonlySet<string> = new Set(["install", "uninstall", "status"]);
@@ -506,8 +509,8 @@ export class SessionDaemon implements Daemon {
     let timeout: Value = defaultTimeout;
     const givenTimeout = this.found.value("timeout");
     if (givenTimeout !== undefined) {
-      const parsed = Number(givenTimeout);
-      if (!Number.isInteger(parsed) || parsed <= 0) throw new BrowseError("--timeout takes a positive whole number of milliseconds", 2, "usage");
+      const parsed = unitMillis(givenTimeout) ?? Number(givenTimeout);
+      if (!Number.isInteger(parsed) || parsed <= 0) throw new BrowseError("--timeout takes a positive whole number of milliseconds, or 30s, 2m, 500ms", 2, "usage");
       timeout = BigInt(parsed);
       entries.set("timeout_ms", timeout);
     }
@@ -904,9 +907,9 @@ export async function mcpMain(parsed: McpArgs | { error: string }): Promise<numb
   const idleRaw = parsed.found.value("idle_timeout");
   let replIdleTimeoutMs = DEFAULT_REPL_IDLE_TIMEOUT_MS;
   if (idleRaw !== undefined) {
-    const parsedIdle = Number(idleRaw);
+    const parsedIdle = unitMillis(idleRaw) ?? Number(idleRaw);
     if (!Number.isInteger(parsedIdle) || parsedIdle < 0) {
-      stderr("ardia: --idle-timeout takes a non-negative whole number of milliseconds\n");
+      stderr("ardia: --idle-timeout takes a non-negative whole number of milliseconds, or 30s, 2m, 500ms\n");
       return USAGE_STATUS;
     }
     replIdleTimeoutMs = parsedIdle;

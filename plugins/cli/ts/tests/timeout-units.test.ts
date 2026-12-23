@@ -5,7 +5,7 @@ import path from "node:path";
 import { Usage } from "../src/browse/daemon-errors.ts";
 import { answerDeadline } from "../src/browse/deadline.ts";
 import { bareUnit, CLIENT_RULES, commandLimit, queueWait } from "../src/browse/limits.ts";
-import { begin, oldMillisNote } from "../src/browse/metrics.ts";
+import { begin, bareTimeNote } from "../src/browse/metrics.ts";
 import { flagSeconds, parseTimeout } from "../src/browse/script/timeout.ts";
 import { replArgv } from "../src/mcp/tools.ts";
 import { scratch, TS_DIR } from "./m3/daemon-helpers.ts";
@@ -26,19 +26,21 @@ test("a bare number above 600 is milliseconds, as in 0.11.0", () => {
   expect(parseTimeout("1500")).toBe(1.5);
   expect(parseTimeout("60000")).toBe(60);
   expect(parseTimeout("600000")).toBe(600);
-  expect(parseTimeout("5000", "--duration")).toBe(5);
+  expect(parseTimeout("500", "--duration", "ms")).toBe(0.5);
+  expect(parseTimeout("5s", "--duration", "ms")).toBe(5);
   expect(() => parseTimeout("600001")).toThrow("--timeout takes a time above 0 and up to 10m, not 600001");
   expect(() => parseTimeout("0")).toThrow(Usage);
   expect(() => parseTimeout("11m")).toThrow("--timeout takes a time above 0 and up to 10m, not 11m");
   expect(() => parseTimeout("soon")).toThrow("--timeout takes 30s, 2m, 500ms or a number of seconds, not soon");
 });
 
-test("tool, flow run and record read a bare --timeout and --idle the same way", () => {
+test("tool and flow run read a bare --timeout the same way, and record keeps milliseconds for every number", () => {
   expect(flagSeconds("--timeout", "60")).toBe(60);
   expect(flagSeconds("--timeout", "600")).toBe(600);
   expect(flagSeconds("--timeout", "601")).toBeCloseTo(0.601, 9);
-  expect(flagSeconds("--idle", "20")).toBe(20);
-  expect(flagSeconds("--idle", "20000")).toBe(20);
+  expect(flagSeconds("--idle", "20", { bare: "ms" })).toBe(0.02);
+  expect(flagSeconds("--idle", "20000", { bare: "ms" })).toBe(20);
+  expect(flagSeconds("--idle", "20s", { bare: "ms" })).toBe(20);
   expect(flagSeconds("--timeout", "600000")).toBe(600);
   expect(flagSeconds("--timeout", "20000ms")).toBe(20);
   expect(flagSeconds("--timeout", "90m")).toBe(5400);
@@ -46,16 +48,18 @@ test("tool, flow run and record read a bare --timeout and --idle the same way", 
   expect(flagSeconds("--timeout", "0", { zero: true })).toBe(0);
 });
 
-test("the note names every number read as milliseconds, once", () => {
+test("the note says once how every bare number was read", () => {
   const noted = (...values: string[]) =>
     begin({ argv: ["record"] }, (metrics) => {
       for (const value of values) flagSeconds("--timeout", value);
-      return oldMillisNote(metrics.oldMillis);
+      return bareTimeNote(metrics.bareTimes);
     });
   expect(noted("60000")).toBe("read as 60000ms; write 60s\n");
   expect(noted("60000", "60000")).toBe("read as 60000ms; write 60s\n");
   expect(noted("1500", "20000")).toBe("read as 1500ms, 20000ms; write 1500ms, 20s\n");
-  expect(noted("600", "60s", "1500ms")).toBe("");
+  expect(noted("60")).toBe("read as 60s; write 60s or 60ms\n");
+  expect(noted("1.5", "600")).toBe("read as 1.5s, 600s; write 1.5s or 1.5ms, 600s or 600ms\n");
+  expect(noted("60s", "1500ms", "2m")).toBe("");
 });
 
 test("the client and daemon deadlines read each command's bare --timeout in that command's unit", () => {
@@ -66,6 +70,9 @@ test("the client and daemon deadlines read each command's bare --timeout in that
   expect(commandLimit("read-urls", ["https://a.test", "--timeout", "60"], 25, CLIENT_RULES)).toBe(120);
   expect(commandLimit("read-urls", ["https://a.test", "--timeout", "60000"], 25, CLIENT_RULES)).toBe(120);
   expect(commandLimit("record", ["--timeout", "500"], 25)).toBe(600);
+  expect(commandLimit("record", ["--timeout", "599000"], 25)).toBe(629);
+  expect(commandLimit("wait", ["5m"], 25)).toBe(330);
+  expect(commandLimit("wait", ["--text", "5m"], 25)).toBe(120);
   expect(commandLimit("wait", ["--fn", "x", "--timeout", "200000"], 25)).toBe(230);
   expect(commandLimit("read", ["--timeout", "500000"], 25)).toBe(600);
 });
@@ -125,10 +132,13 @@ int main(int argc, char **argv) {
     expect(built.stderr).toBe("");
     for (const name of TIMED) {
       for (const given of GIVEN) {
-        const argv = [name, "--timeout", given, "x"];
+        const argv = name === "wait" && given.endsWith("0") ? [name, given] : [name, "--timeout", given, "x"];
         const done = spawnSync(program, argv, { encoding: "utf8", timeout: 5_000 });
         expect(Number(done.stdout), argv.join(" ")).toBeCloseTo((answerDeadline(argv, 25000n) as number) * 1000, -1);
       }
+    }
+    for (const argv of [["wait", "300s"], ["wait", "10m"], ["wait", "--text", "10m"], ["wait", "#a", "--text", "400000"]]) {
+      expect(Number(spawnSync(program, argv, { encoding: "utf8", timeout: 5_000 }).stdout), argv.join(" ")).toBeCloseTo((answerDeadline(argv, 25000n) as number) * 1000, -1);
     }
   } finally {
     t.done();

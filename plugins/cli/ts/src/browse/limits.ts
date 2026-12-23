@@ -1,6 +1,6 @@
 import { canonical, own } from "./engine/command.ts";
 import { trimSpace } from "../util/space.ts";
-import { decimalDigits } from "../util/numbers.ts";
+import { plainDecimal, unitMillis } from "../util/duration.ts";
 
 export const QUEUE_WAIT = 30.0;
 export const BEHIND_SCRIPT_WAIT = 300.0;
@@ -14,22 +14,13 @@ export const MAX_DEADLINE = 9.2e9;
 export const MAX_COMMAND_LIMIT = MAX_DEADLINE - 2 * MAX_GIVEN;
 const UNITS: Readonly<Record<string, number>> = { ms: 0.001, s: 1, m: 60 };
 export const MAX_BARE_SECONDS = 600.0;
-export const BARE_SECONDS: ReadonlySet<string> = new Set(["script", "eval", "cdp", "tool", "flow", "record"]);
+export const BARE_SECONDS: ReadonlySet<string> = new Set(["script", "eval", "cdp", "tool", "flow"]);
 
 export type BareUnit = "ms" | "s";
 
 export type Seconds = (text: string | null | undefined, bare?: BareUnit) => number | undefined;
 
 export type LimitRules = { readonly seconds: Seconds; readonly ceiling: number };
-
-function plainDecimal(text: string): string | undefined {
-  const point = text.indexOf(".");
-  const whole = decimalDigits(point < 0 ? text : text.slice(0, point));
-  if (whole === undefined || whole === "") return undefined;
-  if (point < 0) return whole;
-  const fraction = decimalDigits(text.slice(point + 1));
-  return fraction === undefined || fraction === "" ? undefined : `${whole}.${fraction}`;
-}
 
 export function plainNumber(text: string): number | undefined {
   const digits = plainDecimal(text);
@@ -90,7 +81,7 @@ export function commandLimit(name: string, argv: readonly string[], timeout: num
 function unboundedCommandLimit(name: string, argv: readonly string[], timeout: number, seconds: Seconds): number {
   const given = givenTimeout(argv, seconds, bareUnit(name));
   if (name === "wait") {
-    const found = argv.find(isPlainNumber);
+    const found = argv.find(isPlainNumber) ?? (argv.length === 1 && unitMillis(argv[0]) !== undefined ? argv[0] : undefined);
     const plain = found === undefined ? undefined : seconds(found);
     return atLeast(COMMAND_LIMIT, (given || plain || timeout) + LIMIT_MARGIN);
   }

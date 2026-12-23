@@ -59,12 +59,13 @@ that is CPython 3.13 behaviour the program reproduces on purpose, in the shared 
 - `ardia notes [get|set|append|list|rm] [SITE] [TEXT|-]` keeps plain-text notes per site for the user's own agent
   (see Site notes). It runs its arguments as `ardia browse notes …` (`ts/src/notes.ts`), with the shared options
   given before `notes` put first.
-- `ardia skills install --target general|codex|claude-code|cursor|opencode [--target …] [--project]` installs the
+- `ardia skills install --target general|codex|claude-code|cursor|opencode|t3-code|hermes|openclaw|herdr|orca [--target …] [--project]` installs the
   agent skill (`ts/assets/skill`: a `SKILL.md` of about 5K characters with the fast paths (read, batch, select,
   script, notes), plus `references/troubleshooting.md`, `script.md`, `flows.md`, `userscripts.md`, `config.md`,
   `automation.md` and `daily-reports.md` read only when a task needs them) into `~/.agents/skills` (general, codex),
-  `~/.claude/skills`, `~/.cursor/skills` or `~/.config/opencode/skills`; with `--project`, into `./.agents/skills`,
-  `./.claude/skills`, `./.cursor/skills` or `./.opencode/skills`. It writes each file it ships in place (temp file,
+  `~/.claude/skills`, `~/.cursor/skills`, `~/.config/opencode/skills`, `~/.t3/skills`, `~/.hermes/skills`,
+  `~/.openclaw/skills`, `~/.herdr/skills` or `~/.orca/skills`; with `--project`, into the same folders under `./`
+  (`./.opencode/skills` for opencode). It writes each file it ships in place (temp file,
   then rename, so a linked file is replaced, never written through) plus a `.ardia-skill` marker (vendor, version,
   `hash`, the SHA-256 of every file it wrote (each path, its length and its bytes, in path order), and the files), removes only files an earlier marker listed that it no longer ships, and leaves every other
   file alone. A folder counts as ours only when it isn't a link and its marker is a plain file naming vendor
@@ -219,14 +220,31 @@ dropped `--port` still counts as a test endpoint for telemetry, so nothing is se
 (`ardia: windows doesn't take --timeout`). For `browse` the flags go to the front of browse's own
 arguments, where its parser reads them; `browse` takes `--port`, `--ws`, `--data-dir` and `--json`, not `--timeout`.
 
-A bare number given to `--timeout` is seconds: `ardia call --timeout 60`, `ardia on --timeout 60` and, since
-ardia#12617, every browse command whose help shows `30s` or `2m` (`script`, `repl`, `eval`, `cdp`, `cdp wait`, `tool`,
-`flow run`, `record --timeout`/`--idle`, `perf --duration`). Those also take `500ms`, `30s` and `2m`. A bare number
-above 600 keeps the milliseconds these commands used to read, so an older call waits as long as it always did, and
-says so once on stderr (`read as 60000ms; write 60s`), never on stdout and not with `--json`. `read-urls --timeout`
-has always been seconds, from 1 to 60 (a number outside is moved to the nearest end), and takes no unit. MCP's
-`timeoutMs` passes `--timeout <n>ms`. `wait`, `read`, `read --scroll` and `ardia mcp --timeout` keep agent-browser's
-milliseconds, and `--idle-timeout` keeps raw milliseconds, as their help says.
+**A plain number up to 600 after --timeout now means seconds, not milliseconds.** That is the one time that reads differently from 0.11.0, on `script`,
+`repl`, `eval`, `cdp`, `cdp wait`, `tool` and `flow run`. There a bare number above 600 is still milliseconds. Either way
+the command says once on stderr how it read the number (`read as 60s; write 60s or 60ms`, `read as 60000ms; write 60s`),
+never on stdout and not with `--json`; a time with a unit gets no note.
+
+Every option that takes a time takes `500ms`, `30s` and `2m`. A bare number means:
+
+| Option | Bare number | Range |
+|---|---|---|
+| `script`, `repl`, `eval`, `cdp`, `cdp wait` `--timeout` | seconds up to 600, milliseconds above | above 0, at most 10 min |
+| `tool`, `flow run` `--timeout` | seconds up to 600, milliseconds above | at most 24 h; `flow run` takes 0 |
+| `perf --duration` | milliseconds | above 0, at most 10 min |
+| `record --timeout`, `record --idle` | milliseconds | above 0; `--timeout` at most 10 min |
+| `wait --timeout`, `wait <ms>` | milliseconds | at most one day |
+| `read --timeout`, `read --scroll --timeout` | milliseconds | above 0 |
+| `read-urls --timeout` | seconds | 1 to 60 s; one outside is moved to the nearest end |
+| `mouse click-batch` and `stroke --delay` | milliseconds | 0 to 1000 |
+| `--idle-timeout`, `ardia mcp --timeout` and `--idle-timeout`, `AGENT_BROWSER_DEFAULT_TIMEOUT` | milliseconds | |
+| `ardia call --timeout`, `ardia on --timeout` | seconds | at most 600 s, at most a day |
+| `ardia scripts test --wait` | seconds | 0 or more |
+| `ardia on --idle`, `ardia events --idle` | refused; give `30m` | at least `1m`; `s`, `m`, `h` and `d` only |
+
+In a script, times are milliseconds as in Playwright, or text with a unit (`{ timeout: "5s" }`, `sleep("500ms")`);
+`readUrls({ timeout })` is the exception, seconds, like the command. MCP's `timeoutMs` and `page.cdp()`'s `{ timeout }`
+pass `<n>ms`, so they never cause a note.
 
 Each has an environment variable, and a flag wins over it: `ARDIA_PORT`, `ARDIA_WS`, `ARDIA_DATA_DIR`. The
 endpoint comes from `--ws`, else `--port`, else `$ARDIA_WS`, else `$ARDIA_PORT`, else `$ARDIA_CDP_URL`, else

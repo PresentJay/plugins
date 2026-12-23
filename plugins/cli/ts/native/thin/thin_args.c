@@ -456,7 +456,7 @@ static bool parse_seconds_ms_strict(const char *s, bool bare_seconds, int64_t *o
 }
 
 bool compute_deadline_ms(const char **rest, size_t rlen, int64_t default_timeout_ms, int64_t *out_ms) {
-  static const char *const BARE_SECONDS[] = {"cdp", "eval", "flow", "record", "script", "tool"};
+  static const char *const BARE_SECONDS[] = {"cdp", "eval", "flow", "script", "tool"};
   const char *cmd = rlen > 0 ? alias_of(rest[0]) : "";
   bool bare_seconds = str_in(cmd, BARE_SECONDS, sizeof(BARE_SECONDS) / sizeof(BARE_SECONDS[0]));
   int64_t given_ms = -1;
@@ -478,7 +478,8 @@ bool compute_deadline_ms(const char **rest, size_t rlen, int64_t default_timeout
   else if (strcmp(cmd, "wait") == 0) {
     int64_t base = given_ms > 0 ? given_ms : default_timeout_ms;
     for (size_t i = 1; i < rlen && given_ms <= 0; i++) {
-      if (isdigit((unsigned char)rest[i][0])) {
+      size_t len = strlen(rest[i]);
+      if (isdigit((unsigned char)rest[i][0]) && (rlen == 2 || isdigit((unsigned char)rest[i][len - 1]))) {
         int64_t plain = 0;
         if (!parse_seconds_ms_strict(rest[i], false, &plain)) return false;
         if (plain > 0) {
