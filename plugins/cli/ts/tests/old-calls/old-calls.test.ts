@@ -8,7 +8,7 @@ import { type Answer, browserPath, type Expected, type Mode, Rig } from "./rig.t
 
 const stored = JSON.parse(fs.readFileSync(path.join(import.meta.dirname, "expected.json"), "utf8")) as Expected;
 const chrome = browserPath();
-const RUN_MS = 240_000;
+const RUN_MS = 280_000;
 const listed = groups("http://127.0.0.1:<port>").flatMap((group) => group.calls);
 
 function without(value: unknown, keys: readonly string[]): unknown {

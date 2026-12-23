@@ -1,6 +1,7 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import { type Call, groups } from "./calls.ts";
 
@@ -12,7 +13,7 @@ export type Expected = { tag: string; commit: string; browser: string; calls: Re
 const CI_BROWSERS = ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable"];
 const CALL_LIMIT_MS = 30_000;
 const SLOW_MS = 3_000;
-const GROUPS_AT_ONCE = 6;
+const GROUPS_AT_ONCE = Math.max(2, Math.min(6, Math.floor(os.availableParallelism() / 2)));
 const WITHOUT_BROWSER = new Set(["app", "help"]);
 
 const PAGES: Readonly<Record<string, string>> = {
@@ -58,7 +59,7 @@ type Chrome = { child: ChildProcess; port: number };
 
 async function launch(file: string, folder: string): Promise<Chrome> {
   const profile = path.join(folder, "chrome");
-  const child = spawn(file, ["--headless", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--window-size=1280,900", "--remote-debugging-port=0", `--user-data-dir=${profile}`, ...(process.platform === "linux" ? ["--no-sandbox"] : []), "about:blank"], {
+  const child = spawn(file, ["--headless", "--no-first-run", "--no-default-browser-check", "--disable-background-networking", "--disable-component-update", "--use-mock-keychain", "--password-store=basic", "--window-size=1280,900", "--remote-debugging-port=0", `--user-data-dir=${profile}`, ...(process.platform === "linux" ? ["--no-sandbox"] : []), "about:blank"], {
     stdio: "ignore",
     detached: true,
     env: { PATH: process.env["PATH"], HOME: folder, TMPDIR: folder },
