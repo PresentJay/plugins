@@ -1,0 +1,133 @@
+import { afterAll, beforeAll, describe, expect, setDefaultTimeout, test } from "bun:test";
+import type { ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { PROGRAM } from "./daemon-helpers.ts";
+import { CHROME_ENV, launchChrome, Ports, stop } from "./harness/infra.ts";
+
+setDefaultTimeout(60_000);
+
+describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless Chromium (plugins#378)", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ardia-flow-button-"));
+  const home = path.join(root, "home");
+  const data = path.join(root, "data");
+  const session = "flow-button";
+  let chrome: ChildProcess | null = null;
+  let port: number;
+  let initialTabs: string[] = [];
+  let loadCount = 0;
+  const name = "Reveal details";
+  const secret = "fixture-only-qvok339";
+  let buttons = '<button id="details">Reveal details</button>';
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const { pathname } = new URL(request.url);
+      if (pathname === "/secret") return new Response(`<!doctype html><title>Secrets</title>
+        <input id="password" type="password" aria-label="Password"
+          oninput="document.querySelector('#submit').textContent = 'Reveal ' + this.value">
+        <button id="submit">Submit</button>`, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } });
+      if (pathname !== "/") return new Response(null, { status: 404 });
+      loadCount++;
+      return new Response(`<!doctype html><title>Details</title><main>${buttons}<output id="count">0</output></main>
+        <script>for (const button of document.querySelectorAll('button')) {
+          button.onclick = () => document.querySelector('#count').textContent++;
+        }</script>`, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } });
+    },
+  });
+  const url = String(server.url);
+
+  async function browse(...args: string[]) {
+    const env = { PATH: process.env["PATH"], HOME: home, ARDIA_DATA_DIR: data, ARDIA_TELEMETRY: "off", AGENT_BROWSER_CONTENT_BOUNDARIES: "0" };
+    const child = Bun.spawn([PROGRAM, "browse", "--port", String(port), "--session", session, "--json", ...args],
+      { env, cwd: root, stdout: "pipe", stderr: "pipe", signal: AbortSignal.timeout(15_000) });
+    const [status, stdout, stderr] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()]);
+    if (!stdout) throw new Error(`CLI did not return JSON for ${args[0]}: exit ${status}, ${stderr}`);
+    return { status, answer: JSON.parse(stdout), output: stdout + stderr };
+  }
+
+  async function ok(...args: string[]) {
+    const result = await browse(...args);
+    expect(result.status, result.output).toBe(0);
+    return result.answer.data;
+  }
+
+  async function tabs(): Promise<string[]> {
+    const response = await fetch(`http://127.0.0.1:${port}/json/list`);
+    const list = await response.json() as { id: string; type: string }[];
+    return list.filter((target) => target.type === "page").map((target) => target.id).sort();
+  }
+
+  beforeAll(async () => {
+    fs.mkdirSync(home, { mode: 0o700 });
+    fs.mkdirSync(data, { mode: 0o700 });
+    [port] = await (await Ports.claim()).take();
+    chrome = await launchChrome(port, path.join(root, "profile"), [1024, 768]);
+    initialTabs = await tabs();
+  });
+
+  afterAll(async () => {
+    try {
+      if (chrome !== null) {
+        await ok("close");
+        expect(await tabs()).toEqual(initialTabs);
+      }
+    } finally {
+      await stop(chrome);
+      void server.stop(true);
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("replays an ID change once and stops on ambiguous, missing or unconfirmed identities", async () => {
+    await ok("open", url);
+    await ok("click", "#details");
+    expect((await ok("get", "text", "#count")).text).toBe("1");
+    await ok("flow", "save", "details", "--actions");
+    const { flow } = await ok("flow", "show", "details");
+    const click = flow.steps.at(-1);
+
+    const replay = async (markup: string) => {
+      buttons = markup;
+      const { answer, status } = await browse("flow", "run", "details", "--yes");
+      const attempt = answer.data?.steps?.at(-1)?.attempts?.at(-1);
+      return { status, code: attempt?.code ?? null, tier: attempt?.tier, clicks: (await ok("get", "text", "#count")).text };
+    };
+    const renamed = await replay('<button id="details-new">Reveal details</button>');
+    const ambiguous = await replay('<button id="details">Reveal details</button><button id="copy">Reveal details</button>');
+    const missing = await replay('<button id="details" aria-label="A different action">Reveal details</button>');
+
+    await ok("open", url);
+    const before = loadCount;
+    const refused = await browse("flow", "run", "details");
+    expect(refused.status).toBe(1);
+    expect(refused.answer.error).toContain("Run it again with --yes once the user wants that done");
+    expect({ loads: loadCount - before, clicks: (await ok("get", "text", "#count")).text })
+      .toEqual({ loads: 0, clicks: "0" });
+
+    expect({
+      command: click.command, fingerprint: click.action.fingerprint, candidates: click.action.candidates,
+      renamed, ambiguous, missing,
+    }).toEqual({
+      command: ["click", "#details"], fingerprint: { role: "button", name }, candidates: [],
+      renamed: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
+      ambiguous: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
+      missing: { status: 1, code: "not_found", tier: "fingerprint", clicks: "0" },
+    });
+  });
+
+  test("a typed password echoed into a button name is excluded from the saved flow", async () => {
+    await ok("open", new URL("/secret", url).href);
+    await ok("fill", "#password", secret);
+    await ok("click", "#submit");
+    const saved = await browse("flow", "save", "secret", "--actions");
+    const shown = await browse("flow", "show", "secret");
+    expect(saved.status).toBe(0);
+    expect(shown.status).toBe(0);
+    expect(saved.output + shown.output + fs.readFileSync(saved.answer.data.path, "utf8")).not.toContain(secret);
+    expect(shown.answer.data.flow.params).toContainEqual({ name: "password", example: null, source: "secret" });
+    expect(shown.answer.data.flow.steps.at(-1).action.fingerprint).toBeNull();
+  });
+});
