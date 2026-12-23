@@ -277,6 +277,10 @@ test("a unit is only read where one is written, so a bare number never changes m
   expect(unitMillis("500ms")).toBe(500);
   expect(unitMillis(" 1.5s ")).toBe(1500);
   expect(unitMillis("2m")).toBe(120_000);
+  expect(unitMillis("1.001s")).toBe(1001);
+  expect(unitMillis("0.07m")).toBe(4200);
+  expect(unitMillis("1.0005s")).toBe(1000.5);
+  expect(unitMillis("0.25ms")).toBe(0.25);
   expect(plainDecimal("1.50")).toBe("1.50");
   expect(plainDecimal("1.")).toBeUndefined();
   for (const bare of ["500", "", "ms", "s", "5h", "1e3s", "-5s", "5 s", ".5s", "5.s", undefined, null, 500, true]) expect(unitMillis(bare)).toBeUndefined();

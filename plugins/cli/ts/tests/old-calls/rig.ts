@@ -222,7 +222,7 @@ export class Rig {
         try {
           for (const call of group.calls) (found[call.id] ??= {})[mode] = await this.run(program, this.argvOf(call, session, mode, place.port), place, call.stdin);
         } finally {
-          if (group.name !== "app") await this.run(program, ["browse", "--port", String(place.port), "--session", session, "close"], place);
+          if (group.name !== "app") await this.run(program, ["browse", "--port", String(place.port), "--session", session, "close"], place).catch(() => undefined);
           await place.done();
         }
       }

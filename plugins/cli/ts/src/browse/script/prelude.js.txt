@@ -229,7 +229,7 @@
   const UNIT_TIME = /^\s*([0-9]+(?:\.[0-9]+)?)(ms|s|m)\s*$/;
   const millisOf = (value) => {
     const found = typeof value === "string" ? UNIT_TIME.exec(value) : null;
-    return found === null ? value : Number(found[1]) * (found[2] === "ms" ? 1 : found[2] === "s" ? 1000 : 60000);
+    return found === null ? value : Number((Number(found[1]) * (found[2] === "ms" ? 1 : found[2] === "s" ? 1000 : 60000)).toPrecision(15));
   };
   const stepTimeout = (options, label) => {
     if (!plainObject(options) || options.timeout === undefined || options.timeout === null) return null;
@@ -1481,7 +1481,7 @@
             else if (action === "read") value = await pApi.read(step.options);
             else if (action === "query") value = await pApi.query(step.selector, step.options);
             else if (action === "evaluate") value = await pApi.evaluate(step.fn ?? step.expression, ...(Array.isArray(step.args) ? step.args : []));
-            else if (action === "sleep") value = await sleep(Number(step.ms) || 0);
+            else if (action === "sleep") value = await sleep(step.ms);
             else throw new TypeError(`page.runPlan(): unknown step action "${action}"`);
             if (step.expect !== undefined && action !== "assertText") {
               await assertText(step.expect, plainObject(step.expectOptions) ? step.expectOptions : undefined);

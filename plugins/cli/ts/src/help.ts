@@ -10,8 +10,8 @@ const EPILOG = `Shared options go before or after the command (a flag wins over 
   --ws URL        browser WebSocket URL ($ARDIA_WS)
   --data-dir DIR  Ardia data dir ($ARDIA_DATA_DIR, else the installed app's)
   --timeout S     how long to wait, like 500ms, 30s or 2m. A plain number up to 600 after --timeout now means
-                  seconds, not milliseconds; for browse commands a larger one is milliseconds. browse wait and
-                  read always take it as milliseconds, browse read-urls as seconds
+                  seconds, not milliseconds; for browse commands a larger one is milliseconds. browse record,
+                  wait and read always take it as milliseconds, browse read-urls as seconds
   --json          machine-readable output
 
 Examples:
