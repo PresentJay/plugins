@@ -29,6 +29,10 @@ ardia browse flow run search --param q=toaster --fields title,price --limit 5
 
 ## When it fails
 
+For any `flow run --get-only` failure, report it and stop. Retry only an eligible saved GET with `--get-only`
+when a retry is appropriate. If the request was interrupted, first check whether it reached the site.
+Page actions require separate authorization for a saved-GET-only task.
+
 | code | do |
 | --- | --- |
 | `auth_expired`, `redirected` | ask the user to sign in again in Ardia and rerun, or do the task in the page |

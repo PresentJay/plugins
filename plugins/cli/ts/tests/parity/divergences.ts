@@ -78,6 +78,12 @@ function frozenSwaps(): Swap[] {
     { now: shipped.get("references/troubleshooting.md") as string, then: readFileSync(join(FROZEN, "troubleshooting.md"), "utf8") },
     { now: shipped.get("references/automation.md") as string, then: readFileSync(join(FROZEN, "automation.md"), "utf8") },
     {
+      now: "For any `flow run --get-only` failure, report it and stop. Retry only an eligible saved GET with `--get-only`\n" +
+        "when a retry is appropriate. If the request was interrupted, first check whether it reached the site.\n" +
+        "Page actions require separate authorization for a saved-GET-only task.\n\n",
+      then: "",
+    },
+    {
       now: "| `flow_not_get` with `--get-only` | stop and report the refusal. Retry only with an eligible saved GET and keep `--get-only`. |\n" +
         "| other `flow_not_get` | the request isn't a GET. If it failed on save, use the page only when the task permits page actions. |",
       then: "| `flow_not_get` | the answer came from a POST: flows can't hold it, do it in the page |",
