@@ -151,6 +151,8 @@ export function actionProblem(raw: unknown, params: ReadonlySet<string>): string
   const fingerprint = action["fingerprint"];
   if (fingerprint !== null && fingerprint !== undefined) {
     if (typeof fingerprint !== "object" || typeof (fingerprint as Fingerprint).role !== "string" || typeof (fingerprint as Fingerprint).name !== "string") return "a fingerprint without role and name";
+    const { exact, role, name } = fingerprint as Fingerprint;
+    if (exact !== undefined && (exact !== true || action["type"] !== "click" || role !== "button" || !name)) return "an invalid exact button fingerprint";
   }
   const value = action["value"];
   if (value !== undefined && value !== null) {

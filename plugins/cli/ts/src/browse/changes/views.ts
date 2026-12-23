@@ -1,5 +1,5 @@
 import { BrowseError, ConnectionLost } from "../daemon-errors.ts";
-import { collect, collectedTitles, type CollectOptions } from "../snapshot/collect.ts";
+import { collect, collectedTitles } from "../snapshot/collect.ts";
 import type { Node } from "../snapshot/tree.ts";
 import type { Page } from "../state/page.ts";
 import { quiet } from "../state/page.ts";
@@ -32,8 +32,8 @@ export async function titleOf(page: Page): Promise<string> {
   return typeof title === "string" ? title : "";
 }
 
-export async function view(state: State, page: Page, nodes: Node[] | null = null, options?: CollectOptions): Promise<View> {
-  const seen = nodes ?? (await collect(state, page, null, true, options));
+export async function view(state: State, page: Page, nodes: Node[] | null = null): Promise<View> {
+  const seen = nodes ?? (await collect(state, page));
   return {
     target: page.targetId,
     loader: page.loader(viewFrame(state, page)) || "",

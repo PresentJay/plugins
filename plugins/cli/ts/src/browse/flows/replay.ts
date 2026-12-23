@@ -54,8 +54,7 @@ export interface Driver {
 export type ReplayStep = { seq: number; action: Action | null; command?: string[] | null };
 
 function usesCapturedButton(step: ReplayStep): boolean {
-  return step.command?.[0] === "click" && step.action?.type === "click" &&
-    step.action.candidates.length === 0 && step.action.fingerprint?.role === "button";
+  return step.action?.fingerprint?.exact === true;
 }
 
 function clip(text: string, limit: number): string {
@@ -130,6 +129,11 @@ export async function replayStep(
       if (missing.length > 0 || argv.includes(REDACTED)) return outcome(false, null, null, { fatal: `it needs ${missing.length > 0 ? missing.map((name) => `--param ${name}=…`).join(" ") : "a secret the flow never keeps"}` });
       return (await attempt(driver, "command", argv, secrets, tried)) ? outcome(true, "command") : outcome(false, null);
     }
+    if (usesCapturedButton(step)) {
+      const argv = fingerprintArgv(action, action.fingerprint, values);
+      return argv !== null && (await attempt(driver, "fingerprint", argv, secrets, tried, true))
+        ? outcome(true, "fingerprint") : outcome(false, null);
+    }
     const ladder = action.candidates.map((candidate) => candidateArgv(action, candidate, values));
     const missing = unfilled(ladder.flat());
     if (missing.length > 0) return outcome(false, null, null, { fatal: `it needs ${missing.map((name) => `--param ${name}=…`).join(" ")}` });
@@ -161,7 +165,7 @@ export async function replayStep(
     }
     const byFingerprint = fingerprintArgv(action, action.fingerprint, values);
     if (byFingerprint !== null && !ladder.some((argv) => same(argv, byFingerprint))) {
-      if (await attempt(driver, "fingerprint", byFingerprint, secrets, tried, usesCapturedButton(step))) return outcome(true, "fingerprint");
+      if (await attempt(driver, "fingerprint", byFingerprint, secrets, tried)) return outcome(true, "fingerprint");
     }
     return outcome(false, null);
   } catch (error) {

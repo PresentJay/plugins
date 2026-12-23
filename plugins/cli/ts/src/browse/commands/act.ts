@@ -16,7 +16,7 @@ import { activeWatch, attach, deferring, navigationBusy, observe, type Reaction,
 import { refuseIfDialogFor, raceDialog } from "../changes/dialogs.ts";
 import { guardDrift } from "../act/drift.ts";
 import { type Report } from "../changes/report.ts";
-import { recordButtonClick } from "../flows/flowlog.ts";
+import { buttonClickRecorder } from "../flows/flowlog.ts";
 import { BrowseError, ConnectionLost, Gated, OutcomeUnknown, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
 import { inputOf } from "../input/input.ts";
@@ -197,7 +197,7 @@ async function cmdClick(ctx: Ctx, argv: string[]): Promise<Result> {
   }
   const [, report] = await observe(
     ctx, page, () => click(page, element, humanize, 1, (options["button"] as string | undefined) || "left", null, position),
-    null, undefined, (frame, nodes) => recordButtonClick(ctx.state, element, frame, nodes),
+    null, undefined, buttonClickRecorder(ctx.state, page, element),
   );
   return consentNote(ctx, attach(new Result({ clicked: selector, ...(position !== null ? { position } : {}) }), report));
 }

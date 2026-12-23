@@ -95,7 +95,7 @@ export function proposals(flow: Json, episodes: readonly Episode[]): Change[] {
     if (episode.kind !== "healed" || episode.flow !== flow["name"]) continue;
     const step = stepAt(flow, episode.seq);
     const action = step?.["action"] as Action | undefined;
-    if (!action) continue;
+    if (!action || action.fingerprint?.exact === true) continue;
     const current = changes.get(episode.seq)?.candidates ?? action.candidates;
     if (episode.tier === "fingerprint") {
       const fingerprint = episode.fingerprint;
@@ -219,6 +219,7 @@ export function applyPatch(flow: Json, patch: Patch, episodes: readonly Episode[
     const promoted = [...good, ...merged.filter((candidate) => !good.some((given) => same(given, candidate)))].slice(0, MAX_CANDIDATES);
     action.candidates = promoted;
     if (fingerprint !== undefined) action.fingerprint = fingerprint;
+    else if (good.length > 0 && action.fingerprint?.exact === true) delete action.fingerprint.exact;
     if (intent !== undefined) action.intent = intent;
     changes.push({ seq: item.seq, candidates: promoted, ...(fingerprint !== undefined ? { fingerprint } : {}), ...(intent !== undefined ? { intent } : {}), why: "a patch" });
   }

@@ -346,7 +346,7 @@ async function findWith(ctx: Ctx, argv: string[]): Promise<Result> {
   if (nth !== null && nth < 0) throw new Usage("--nth counts from 0, so it takes 0 or more");
   if (nth !== null) flag("guessed_syntax", true);
   const page = await ctx.state.page();
-  const frame = frameOrMain(ctx, page);
+  const frame = ctx.options["flow_fingerprint"] === true ? page.mainFrame as string : frameOrMain(ctx, page);
   const exact = Boolean(options["exact"]);
   let index = 0;
   let value: string;

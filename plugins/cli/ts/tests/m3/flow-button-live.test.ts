@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { PROGRAM } from "./daemon-helpers.ts";
-import { CHROME_ENV, launchChrome, Ports, stop } from "./harness/infra.ts";
+import { CHROME_ENV, launchChrome, stop } from "./harness/infra.ts";
 
 setDefaultTimeout(60_000);
 
@@ -20,6 +20,7 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
   const name = "Reveal details";
   const secret = "fixture-only-qvok339";
   let buttons = '<button id="details">Reveal details</button>';
+  const pin = "4321";
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -29,6 +30,14 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
         <input id="password" type="password" aria-label="Password"
           oninput="document.querySelector('#submit').textContent = 'Reveal ' + this.value">
         <button id="submit">Submit</button>`, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } });
+      if (pathname === "/prefilled") return new Response(`<!doctype html><title>Prefilled form</title>
+        <input aria-label="PIN" value="${pin}"><button id="use-pin">Use ${pin}</button>`, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/framed") return new Response(`<!doctype html><title>Frames</title>
+        <button id="outside" onclick="document.querySelector('#main-count').textContent++">${name}</button>
+        <output id="main-count">0</output><iframe id="child" src="/child"></iframe>`, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/child") return new Response(`<!doctype html><title>Child</title>
+        <button id="inside" onclick="document.querySelector('#child-count').textContent++">${name}</button>
+        <output id="child-count">0</output>`, { headers: { "Content-Type": "text/html" } });
       if (pathname !== "/") return new Response(null, { status: 404 });
       loadCount++;
       return new Response(`<!doctype html><title>Details</title><main>${buttons}<output id="count">0</output></main>
@@ -63,8 +72,9 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
   beforeAll(async () => {
     fs.mkdirSync(home, { mode: 0o700 });
     fs.mkdirSync(data, { mode: 0o700 });
-    [port] = await (await Ports.claim()).take();
-    chrome = await launchChrome(port, path.join(root, "profile"), [1024, 768]);
+    const profile = path.join(root, "profile");
+    chrome = await launchChrome(0, profile, [1024, 768]);
+    port = Number(fs.readFileSync(path.join(profile, "DevToolsActivePort"), "utf8").split("\n")[0]);
     initialTabs = await tabs();
   });
 
@@ -111,11 +121,39 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
       command: click.command, fingerprint: click.action.fingerprint, candidates: click.action.candidates,
       renamed, ambiguous, missing,
     }).toEqual({
-      command: ["click", "#details"], fingerprint: { role: "button", name }, candidates: [],
+      command: ["click", "#details"], fingerprint: { role: "button", name, exact: true }, candidates: [],
       renamed: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
       ambiguous: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
       missing: { status: 1, code: "not_found", tier: "fingerprint", clicks: "0" },
     });
+  });
+
+  test("the name of a button cannot save a prefilled PIN masked by the snapshot", async () => {
+    await ok("open", new URL("/prefilled", url).href);
+    const snapshot = await browse("snapshot");
+    expect(snapshot.status).toBe(0);
+    expect(snapshot.output).not.toContain(`Use ${pin}`);
+    await ok("click", "#use-pin");
+    const saved = await browse("flow", "save", "prefilled", "--actions");
+    const shown = await browse("flow", "show", "prefilled");
+    expect(saved.status).toBe(0);
+    expect(shown.status).toBe(0);
+    expect(saved.output + shown.output + fs.readFileSync(saved.answer.data.path, "utf8")).not.toContain(`Use ${pin}`);
+    expect(shown.answer.data.flow.steps.at(-1).action.fingerprint).toBeNull();
+  });
+
+  test("a child frame click does not replay against a same-named button in the main frame", async () => {
+    await ok("open", new URL("/framed", url).href);
+    await ok("frame", "#child");
+    await ok("click", "#inside");
+    expect((await ok("get", "text", "#child-count")).text).toBe("1");
+    await ok("flow", "save", "framed", "--actions");
+    const { flow } = await ok("flow", "show", "framed");
+    const replay = await browse("flow", "run", "framed", "--yes");
+    expect({
+      fingerprint: flow.steps.at(-1).action.fingerprint, status: replay.status,
+      clicks: (await ok("get", "text", "#main-count")).text,
+    }).toEqual({ fingerprint: null, status: 1, clicks: "0" });
   });
 
   test("a typed password echoed into a button name is excluded from the saved flow", async () => {

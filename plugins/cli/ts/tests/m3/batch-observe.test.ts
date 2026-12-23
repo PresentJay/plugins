@@ -136,10 +136,11 @@ async function batch(state: State, lines: string[]): Promise<{ results: { succes
 }
 
 describe("a batch looks at the page once around a run of independent field lines", () => {
-  test("four fills read the accessibility tree twice, and the last line reports every field", async () => {
+  test("grouped fills share the before and after views, and the click records its button", async () => {
     const { state, browser } = setup();
     const { results, text } = await batch(state, ["fill #a one", "fill #b two", "fill #c three", "click #go"]);
-    expect(browser.count("Accessibility.getFullAXTree")).toBe(3);
+    expect(browser.count("Accessibility.getFullAXTree")).toBe(4);
+    expect(logOf(state).steps.at(-1)?.buttonFingerprint).toEqual({ role: "button", name: "Save", exact: true });
     expect(browser.count("Input.insertText")).toBe(3);
     expect(text).toContain("✓ fill #a one");
     expect(text).toContain("✓ fill #b two");
@@ -151,8 +152,10 @@ describe("a batch looks at the page once around a run of independent field lines
   test("consecutive clicks reuse the previous line's view as their before", async () => {
     const { state, browser } = setup();
     await batch(state, ["click #go", "click #go", "click #go"]);
-    expect(browser.count("Accessibility.getFullAXTree")).toBe(4);
-    expect(logOf(state).steps[0]?.buttonFingerprint).toEqual({ role: "button", name: "Save" });
+    expect(browser.count("Accessibility.getFullAXTree")).toBe(6);
+    expect(logOf(state).steps.map((step) => step.buttonFingerprint)).toEqual(
+      Array.from({ length: 3 }, () => ({ role: "button", name: "Save", exact: true })),
+    );
     expect(browser.count("Input.dispatchMouseEvent")).toBe(9);
   });
 

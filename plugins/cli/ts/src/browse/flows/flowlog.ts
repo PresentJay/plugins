@@ -2,6 +2,7 @@ import { type Value } from "../../json.ts";
 import { redact } from "../../redact.ts";
 import { pyLoads } from "../cdp/params.ts";
 import { Cancelled, currentSignal, later, withSignal } from "../cdp/cancel.ts";
+import type { OnBeforeAxTree } from "../changes/observe.ts";
 import type { Ctx } from "../commands/ctx.ts";
 import { roleCandidates } from "../commands/find.ts";
 import { hooks } from "../commands/index.ts";
@@ -9,6 +10,7 @@ import { type Flags, leadingSelector, parse, SELECTOR_ALIAS, withSelector } from
 import { BrowseError, ConnectionLost, Usage } from "../daemon-errors.ts";
 import * as flowurl from "../flowurl.ts";
 import { FLOWLOG_FIELD } from "../js/index.ts";
+import { walk } from "../snapshot/tree.ts";
 import type { Element, Page } from "../state/page.ts";
 import { candidatesFromSelector } from "./actions.ts";
 import { type Fingerprint, fingerprintOf } from "./locators.ts";
@@ -17,6 +19,7 @@ import { parseRef } from "../state/refs.ts";
 import type { State } from "../state/state.ts";
 import { own } from "../engine/command.ts";
 import { codePoints } from "../../util/codepoints.ts";
+import { joinedWords } from "../../util/space.ts";
 import { hostnameOf, urlsplit } from "../../util/url.ts";
 
 export const STEP_LIMIT = 200;
@@ -425,18 +428,24 @@ export async function begin(ctx: Ctx, name: string, argv: string[]): Promise<Ste
   return step;
 }
 
-export function recordButtonClick(state: State, element: Element, frame: string, nodes: readonly unknown[]): void {
+export function buttonClickRecorder(state: State, page: Page, element: Element): OnBeforeAxTree | undefined {
   const step = SINKS.get(state);
   const argv = step?.replay;
   if (!step || argv?.length !== 2 || argv[0] !== "click" || candidatesFromSelector(argv[1] as string)[0]?.by !== "css") return;
-  if (element.frame !== frame) return;
-  const [buttons] = roleCandidates(nodes, "button", null, false);
-  const picked = buttons.find(([node]) => node["backendDOMNodeId"] === element.backendId);
-  if (!picked) return;
-  const name = picked[1];
-  const identity = fingerprintOf({ role: "button", name });
-  if (identity && !name.includes("{{") && redact(name) === name &&
-      buttons.filter(([, other]) => other === name).length === 1) step.buttonFingerprint = identity;
+  if (element.frame !== page.mainFrame) return;
+  return (frame, nodes, maskedNodes) => {
+    if (frame !== element.frame || frame !== page.mainFrame) return;
+    const [buttons] = roleCandidates(nodes, "button", null, false);
+    const picked = buttons.find(([node]) => node["backendDOMNodeId"] === element.backendId);
+    if (!picked) return;
+    const name = picked[1];
+    const identity = fingerprintOf({ role: "button", name });
+    if (identity?.name !== name || name.includes("{{") || redact(name) !== name) return;
+    const masked = [...walk(maskedNodes)].find((node) => node.frame === frame && node.backend === element.backendId && node.role === "button");
+    if (masked && joinedWords(masked.name) === name && buttons.filter(([, other]) => other === name).length === 1) {
+      step.buttonFingerprint = { ...identity, exact: true };
+    }
+  };
 }
 
 export function abandon(ctx: Ctx, step: Step | null): void {
