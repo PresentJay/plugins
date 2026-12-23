@@ -7,6 +7,7 @@ import { Ctx } from "../../src/browse/commands/ctx.ts";
 import { BrowseError, ConnectionLost } from "../../src/browse/daemon-errors.ts";
 import { renderPlain } from "../../src/browse/daemon/render.ts";
 import { observe } from "../../src/browse/changes/observe.ts";
+import { logOf } from "../../src/browse/flows/flowlog.ts";
 import { begin } from "../../src/browse/metrics.ts";
 import { CLICKABLES } from "../../src/browse/snapshot/collect.ts";
 import { State } from "../../src/browse/state/state.ts";
@@ -151,6 +152,7 @@ describe("a batch looks at the page once around a run of independent field lines
     const { state, browser } = setup();
     await batch(state, ["click #go", "click #go", "click #go"]);
     expect(browser.count("Accessibility.getFullAXTree")).toBe(4);
+    expect(logOf(state).steps[0]?.buttonFingerprint).toEqual({ role: "button", name: "Save" });
     expect(browser.count("Input.dispatchMouseEvent")).toBe(9);
   });
 

@@ -3,12 +3,15 @@ import { redact } from "../../redact.ts";
 import { pyLoads } from "../cdp/params.ts";
 import { Cancelled, currentSignal, later, withSignal } from "../cdp/cancel.ts";
 import type { Ctx } from "../commands/ctx.ts";
+import { roleCandidates } from "../commands/find.ts";
 import { hooks } from "../commands/index.ts";
 import { type Flags, leadingSelector, parse, SELECTOR_ALIAS, withSelector } from "../commands/parse.ts";
 import { BrowseError, ConnectionLost, Usage } from "../daemon-errors.ts";
 import * as flowurl from "../flowurl.ts";
 import { FLOWLOG_FIELD } from "../js/index.ts";
-import type { Page } from "../state/page.ts";
+import type { Element, Page } from "../state/page.ts";
+import { candidatesFromSelector } from "./actions.ts";
+import { type Fingerprint, fingerprintOf } from "./locators.ts";
 import { isSensitiveHeader } from "../state/records.ts";
 import { parseRef } from "../state/refs.ts";
 import type { State } from "../state/state.ts";
@@ -77,6 +80,7 @@ export type Step = {
   typed?: Typed;
   why?: string;
   probeAfter?: boolean;
+  buttonFingerprint?: Fingerprint;
   outer?: Step | null;
 };
 
@@ -419,6 +423,20 @@ export async function begin(ctx: Ctx, name: string, argv: string[]): Promise<Ste
   step.outer = SINKS.get(state) ?? null;
   SINKS.set(state, step);
   return step;
+}
+
+export function recordButtonClick(state: State, element: Element, frame: string, nodes: readonly unknown[]): void {
+  const step = SINKS.get(state);
+  const argv = step?.replay;
+  if (!step || argv?.length !== 2 || argv[0] !== "click" || candidatesFromSelector(argv[1] as string)[0]?.by !== "css") return;
+  if (element.frame !== frame) return;
+  const [buttons] = roleCandidates(nodes, "button", null, false);
+  const picked = buttons.find(([node]) => node["backendDOMNodeId"] === element.backendId);
+  if (!picked) return;
+  const name = picked[1];
+  const identity = fingerprintOf({ role: "button", name });
+  if (identity && !name.includes("{{") && redact(name) === name &&
+      buttons.filter(([, other]) => other === name).length === 1) step.buttonFingerprint = identity;
 }
 
 export function abandon(ctx: Ctx, step: Step | null): void {

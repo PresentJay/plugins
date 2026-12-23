@@ -253,13 +253,14 @@ export function needsConfirmation(flow: Json): boolean {
 }
 
 function liveDriver(ctx: Ctx): Driver {
-  const quiet = (name: string) => new CommandCtx(ctx.state, { ...ctx.options, settle_only: true }, ctx.cwd, ctx.env, ctx.stdin, name);
+  const quiet = (name: string, exactFingerprint = false) =>
+    new CommandCtx(ctx.state, { ...ctx.options, settle_only: true, flow_fingerprint: exactFingerprint }, ctx.cwd, ctx.env, ctx.stdin, name);
   return {
-    run: async (argv) => {
+    run: async (argv, exactFingerprint) => {
       const [name, ...rest] = argv as [string, ...string[]];
       const handler = handlerOf(name);
       if (handler === undefined) throw new Usage(`A flow step ran ${name}, which ardia browse doesn't have`);
-      const stepCtx = quiet(name);
+      const stepCtx = quiet(name, exactFingerprint);
       if (hooks.before) await hooks.before(stepCtx, name, rest);
       await handler(stepCtx, rest);
     },

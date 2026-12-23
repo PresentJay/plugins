@@ -1502,6 +1502,9 @@ plain rule, and what a rule can't fix is kept as structured data for whoever fix
   (`requests` when it also keeps a GET, `actions` when it doesn't, with `output: null`) and `writes` (whether a
   replay may change something: always `true` for now, since nothing proves a click is read-only). Without
   `--actions` a save is exactly the version 1 file above.
+  When a plain CSS click's before view finds a uniquely named button, the recorded command keeps the CSS
+  selector and the saved action uses the exact role and name. If the name is missing or shared by several
+  buttons at replay time, the action stops. To choose a different target, use `flow heal`.
 - **Checks.** Loading a version 2 file also refuses an action of an unknown type or with other fields, a candidate
   the guardrails below refuse, a `{{param}}` that isn't one of its params, a page step whose `argv` names another
   command (so no `eval` can hide in one), an `open` off the flow's hosts, and an action flow with no element action.

@@ -45,7 +45,7 @@ export function scrubbed<T>(value: T, secrets: readonly string[]): T {
 }
 
 export interface Driver {
-  run(argv: string[]): Promise<void>;
+  run(argv: string[], exactFingerprint?: boolean): Promise<void>;
   snapshot(): Promise<string>;
   url(): string;
   count(selector: string): Promise<number>;
@@ -68,9 +68,9 @@ class Fatal extends Error {
   }
 }
 
-async function attempt(driver: Driver, tier: Tier, argv: string[], secrets: readonly string[], tried: Attempt[]): Promise<boolean> {
+async function attempt(driver: Driver, tier: Tier, argv: string[], secrets: readonly string[], tried: Attempt[], exactFingerprint = false): Promise<boolean> {
   try {
-    await driver.run(argv);
+    await driver.run(argv, exactFingerprint);
     tried.push({ tier, argv: shown(argv, secrets), ok: true });
     return true;
   } catch (error) {
@@ -156,7 +156,7 @@ export async function replayStep(
     }
     const byFingerprint = fingerprintArgv(action, action.fingerprint, values);
     if (byFingerprint !== null && !ladder.some((argv) => same(argv, byFingerprint))) {
-      if (await attempt(driver, "fingerprint", byFingerprint, secrets, tried)) return outcome(true, "fingerprint");
+      if (await attempt(driver, "fingerprint", byFingerprint, secrets, tried, ladder.length === 0)) return outcome(true, "fingerprint");
     }
     return outcome(false, null);
   } catch (error) {
@@ -200,7 +200,8 @@ export async function replay(
       fingerprint: action?.fingerprint ?? null,
       tried: kept.attempts,
     };
-    if (kept.ok && kept.tier !== null && kept.tier !== "selector" && kept.tier !== "command") episodes.push({ kind: "healed", ...base });
+    const primaryFingerprint = kept.tier === "fingerprint" && action?.candidates.length === 0;
+    if (kept.ok && kept.tier !== null && kept.tier !== "selector" && kept.tier !== "command" && !primaryFingerprint) episodes.push({ kind: "healed", ...base });
     if (!kept.ok) {
       let snapshot = "";
       try {

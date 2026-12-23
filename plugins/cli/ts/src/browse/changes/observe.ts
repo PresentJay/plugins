@@ -20,7 +20,7 @@ import { Refs } from "../state/refs.ts";
 import { activeTarget, type Listener, type State } from "../state/state.ts";
 import { monotonic, waitWake } from "../state/wait.ts";
 import { tokenHex } from "../tokens.ts";
-import { backendsOf, collectedTitles, linkUrls, sameIdentity } from "../snapshot/collect.ts";
+import { backendsOf, collectedTitles, linkUrls, type OnAxTree, sameIdentity } from "../snapshot/collect.ts";
 import { capture, readableType, type WatchLike } from "../flows/flowlog.ts";
 import { hint } from "../flows/flows.ts";
 import { noteHeader } from "../../notes-files.ts";
@@ -862,9 +862,14 @@ export function reusable(state: State, page: Page, seen: Seen | null): View | nu
   return frame === seen.frame && loader === seen.loader && (loader || "") === seen.view.loader ? seen.view : null;
 }
 
-async function viewBefore(state: State, page: Page, action: string): Promise<View | null> {
+async function viewBefore(state: State, page: Page, action: string, onAxTree?: OnAxTree): Promise<View | null> {
   try {
-    return await raceDialog(page, () => view(state, page), action, false);
+    const frames: Parameters<OnAxTree>[] = [];
+    const seen = await raceDialog(page, () => view(state, page, null, onAxTree
+      ? { onAxTree: (frame, nodes) => frames.push([frame, nodes]) }
+      : undefined), action, false);
+    if (onAxTree) for (const frame of frames) onAxTree(...frame);
+    return seen;
   } catch (error) {
     if (error instanceof ConnectionLost || !(error instanceof BrowseError) || error.code === "dialog_blocked") throw error;
     return null;
@@ -1024,6 +1029,7 @@ export async function observe<T>(
   run: () => Promise<T>,
   react: Reaction | null = null,
   afterSettle?: () => Promise<boolean>,
+  onBeforeAxTree?: OnAxTree,
 ): Promise<[T, Report | null]> {
   const state = ctx.state;
   const batch = batches.get(state);
@@ -1050,7 +1056,7 @@ export async function observe<T>(
   }
   const group = batch?.pending ?? null;
   const reused = group === null && batch !== undefined ? reusable(state, page, batch.previous) : null;
-  const before = group !== null ? group.before : (reused ?? (await viewBefore(state, page, actionName(ctx))));
+  const before = group !== null ? group.before : (reused ?? (await viewBefore(state, page, actionName(ctx), onBeforeAxTree)));
   const watch = group !== null ? group.watch : new NetworkWatch(page);
   const receipts = group !== null ? group.receipts : new ReceiptWatch(page);
   const navigations = group !== null ? group.navigations : page.navigations;

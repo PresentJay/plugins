@@ -246,7 +246,13 @@ export async function findRole(
   const tree = await page.send("Accessibility.getFullAXTree", { frameId: frame }, { timeout: 60, session: page.sessionFor(frame) });
   const everything = Array.isArray(tree["nodes"]) ? tree["nodes"] : [];
   const nodes = scope === null ? everything : everything.filter((raw) => scope.backends.has(Number(record(raw)["backendDOMNodeId"])));
-  const [found, how] = roleCandidates(nodes, role, name, exact);
+  const fingerprint = ctx.options?.["flow_fingerprint"] === true && name !== null;
+  const [found, how] = fingerprint
+    ? [roleCandidates(nodes, role, null, false)[0].filter(([, text]) => text === joinedWords(name)), "exact"] as const
+    : roleCandidates(nodes, role, name, exact);
+  if (fingerprint && found.length > 1) {
+    throw new BrowseError(`${found.length} ${role}s are named "${name}", so nothing was clicked`, { matches: found.length }, "ambiguous");
+  }
   const shown = ROLE_NAMES[role] ?? role;
   const miss = async (): Promise<RoleMiss> => {
     const ofRole = roleCandidates(nodes, role, null, false)[0];
@@ -288,7 +294,7 @@ export async function findRole(
     return [element, shown, nodeName];
   }
   if (resolved.length === 0) {
-    const seen = name === null ? null : await byVisibleText(ctx, page, frame, role, shown, name, exact, null, nodes, scope);
+    const seen = name === null || fingerprint ? null : await byVisibleText(ctx, page, frame, role, shown, name, exact, null, nodes, scope);
     if (seen !== null) return seen;
     throw await miss();
   }
