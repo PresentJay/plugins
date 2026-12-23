@@ -35,7 +35,8 @@ ardia browse flow run search --param q=toaster --fields title,price --limit 5
 | `blocked`, `rate_limited` | wait, or do the task in the page |
 | `drifted` | the site changed: do it in the page and `flow save` again |
 | `fetch_failed`, `fetch_interrupted`, `http_error` | do the task in the page (after `fetch_interrupted`, check whether it went through) |
-| `flow_not_get` | the answer came from a POST: flows can't hold it, do it in the page |
+| `flow_not_get` with `--get-only` | stop and report the refusal. Retry only with an eligible saved GET and keep `--get-only`. |
+| other `flow_not_get` | the request isn't a GET. If it failed on save, use the page only when the task permits page actions. |
 
 Flows never store cookies, auth headers, request bodies, what was typed into a password, card or code field, or a URL
 value other than a param, a number or a short word; such a request is left out and the save report says why. A short
