@@ -321,7 +321,7 @@ describe("flow save v2", () => {
     };
     await record();
     const [flow] = buildFlow("details", logOf(state).steps, {}, null, null, "", [], true);
-    const action = flow["steps"][0]["action"] as Action;
+    const { action, command } = flow["steps"][0] as { action: Action; command: string[] };
     const play = async () => {
       clicked = [];
       const driver: Driver = {
@@ -335,7 +335,7 @@ describe("flow save v2", () => {
         snapshot: async () => "",
         url: () => url,
       };
-      return replay(driver, { name: "details", site: "shop.example.com" }, [{ seq: 1, action }], {}, [], undefined);
+      return replay(driver, { name: "details", site: "shop.example.com" }, [{ seq: 1, action, command }], {});
     };
     nodes = [button(2, "Reveal details")];
     expect(await play()).toMatchObject({ ok: true, episodes: [] });
@@ -348,6 +348,23 @@ describe("flow save v2", () => {
     nodes = [button(1, "A different action")];
     expect((await play()).outcomes[0]).toMatchObject({ ok: false, attempts: [{ code: "not_found" }] });
     expect(clicked).toEqual([]);
+  });
+
+  test("a browser-recorded fingerprint without CSS keeps its existing replay behavior", async () => {
+    const fingerprint = { role: "button", name: "Reveal details" };
+    const action: Action = { type: "click", intent: "reveal details", candidates: [], fingerprint };
+    const command = fingerprintArgv(action, fingerprint, {})!;
+    const driver: Driver = {
+      run: async (argv, exactFingerprint) => {
+        expect(argv).toEqual(command);
+        expect(exactFingerprint).toBe(false);
+      },
+      count: async () => 0,
+      snapshot: async () => "",
+      url: () => "https://shop.example.com/",
+    };
+    expect(await replay(driver, { name: "details", site: "shop.example.com" }, [{ seq: 1, action, command }], {}))
+      .toMatchObject({ ok: true, episodes: [{ kind: "healed", tier: "fingerprint" }] });
   });
 
   test("a known secret in a CSS button name is not saved", () => {

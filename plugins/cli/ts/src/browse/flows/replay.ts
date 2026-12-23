@@ -53,6 +53,11 @@ export interface Driver {
 
 export type ReplayStep = { seq: number; action: Action | null; command?: string[] | null };
 
+function usesCapturedButton(step: ReplayStep): boolean {
+  return step.command?.[0] === "click" && step.action?.type === "click" &&
+    step.action.candidates.length === 0 && step.action.fingerprint?.role === "button";
+}
+
 function clip(text: string, limit: number): string {
   const points = codePoints(text);
   return points.length <= limit ? text : `${points.slice(0, limit - 1).join("")}…`;
@@ -156,7 +161,7 @@ export async function replayStep(
     }
     const byFingerprint = fingerprintArgv(action, action.fingerprint, values);
     if (byFingerprint !== null && !ladder.some((argv) => same(argv, byFingerprint))) {
-      if (await attempt(driver, "fingerprint", byFingerprint, secrets, tried, ladder.length === 0)) return outcome(true, "fingerprint");
+      if (await attempt(driver, "fingerprint", byFingerprint, secrets, tried, usesCapturedButton(step))) return outcome(true, "fingerprint");
     }
     return outcome(false, null);
   } catch (error) {
@@ -200,7 +205,7 @@ export async function replay(
       fingerprint: action?.fingerprint ?? null,
       tried: kept.attempts,
     };
-    const primaryFingerprint = kept.tier === "fingerprint" && action?.candidates.length === 0;
+    const primaryFingerprint = kept.tier === "fingerprint" && usesCapturedButton(step);
     if (kept.ok && kept.tier !== null && kept.tier !== "selector" && kept.tier !== "command" && !primaryFingerprint) episodes.push({ kind: "healed", ...base });
     if (!kept.ok) {
       let snapshot = "";
