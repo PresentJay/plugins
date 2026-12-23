@@ -9,7 +9,7 @@ const HERE = import.meta.dirname;
 const TS_DIR = path.join(HERE, "..", "..");
 
 function must(command: string, args: string[], cwd: string): string {
-  const done = spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer: 1 << 28 });
+  const done = spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer: 1 << 28, timeout: 300_000 });
   if (done.status !== 0) throw new Error(`${command} ${args.join(" ")} failed: ${done.stderr}`);
   return done.stdout;
 }

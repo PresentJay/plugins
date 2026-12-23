@@ -121,12 +121,12 @@ int main(int argc, char **argv) {
     const sources = fs.readdirSync(native).filter((name) => name.endsWith(".c") && name !== "thin_main.c").map((name) => path.join(native, name));
     const program = path.join(t.root, "deadline");
     const flags = process.platform === "linux" ? ["-D_GNU_SOURCE", "-pthread"] : [];
-    const built = spawnSync("cc", [...flags, "-w", "-I", native, '-DARDIA_CLI_VERSION="0"', '-DARDIA_CLI_BUILD="0"', main, ...sources, "-lm", "-o", program], { encoding: "utf8" });
+    const built = spawnSync("cc", [...flags, "-w", "-I", native, '-DARDIA_CLI_VERSION="0"', '-DARDIA_CLI_BUILD="0"', main, ...sources, "-lm", "-o", program], { encoding: "utf8", timeout: 30_000 });
     expect(built.stderr).toBe("");
     for (const name of TIMED) {
       for (const given of GIVEN) {
         const argv = [name, "--timeout", given, "x"];
-        const done = spawnSync(program, argv, { encoding: "utf8" });
+        const done = spawnSync(program, argv, { encoding: "utf8", timeout: 5_000 });
         expect(Number(done.stdout), argv.join(" ")).toBeCloseTo((answerDeadline(argv, 25000n) as number) * 1000, -1);
       }
     }
