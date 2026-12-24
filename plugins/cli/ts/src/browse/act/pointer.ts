@@ -7,7 +7,7 @@ import {
   ACTIONS_CENTER,
   ACTIONS_CLOSE_CONTROL,
   ACTIONS_DISABLED_STATE,
-  ACTIONS_DOM_CLICK,
+  ACTIONS_DOM_CLICK_CHECKS,
   ACTIONS_INPUT_WATCH,
   ACTIONS_SCROLL_LOCK,
   ACTIONS_VISIBLE_CONTENT,
@@ -1060,10 +1060,27 @@ function isDict(value: unknown): boolean {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+const domClickFocus = "el.focus && el.focus({ preventScroll: true });";
+const domClickPress = "el.click();";
+const ACTIONS_DOM_CLICK = `(el) => {
+${ACTIONS_DOM_CLICK_CHECKS}  ${domClickFocus}
+  ${domClickPress}
+  return true;
+}`;
+const ACTIONS_DOM_CLICK_PHASE = `(el, mode) => {
+${ACTIONS_DOM_CLICK_CHECKS}  if (mode !== "click") ${domClickFocus}
+  if (mode !== "focus") ${domClickPress}
+  return true;
+}`;
+
 export async function domClick(page: Page, element: Element, error: BrowseError, verify?: () => Promise<void>): Promise<void> {
   const dispatch = async () => {
-    await verify?.();
-    return page.call(ACTIONS_DOM_CLICK, [element], { frame: element.frame });
+    if (!verify) return page.call(ACTIONS_DOM_CLICK, [element], { frame: element.frame });
+    await verify();
+    const prepared = await page.call(ACTIONS_DOM_CLICK_PHASE, [element, "focus"], { frame: element.frame });
+    if (prepared !== true) return prepared;
+    await verify();
+    return page.call(ACTIONS_DOM_CLICK_PHASE, [element, "click"], { frame: element.frame });
   };
   let clicked = await dispatch();
   if (isDict(clicked)) {
@@ -1114,18 +1131,18 @@ export async function click(
     primed = page.loader(element.frame) === loader ? ((facts["counts"] as Counts | null | undefined) ?? null) : null;
   } catch (error) {
     if (!(error instanceof BrowseError)) throw error;
-    if (error.code === "not_visible" && position === null && !pointerOnly) {
+    if (error.code === "not_visible" && position === null && beforePress === null) {
       let standIn = await visibleLabel(page, element);
       if (standIn !== null) {
         flag("clicked_label_of_hidden_input", true);
-        await click(page, standIn, humanize, count, button, beforePress);
+        await click(page, standIn, humanize, count, button);
         page.state.clickNote = `${element.label} is hidden and drawn by its label, so the click went to the label`;
         return;
       }
       standIn = await visibleContent(page, element);
       if (standIn === null) throw error;
       flag("clicked_visible_content", true);
-      await click(page, standIn, humanize, count, button, beforePress);
+      await click(page, standIn, humanize, count, button);
       page.state.clickNote = `${element.label} has no box of its own, so the click went to its visible content`;
       return;
     }
@@ -1136,11 +1153,12 @@ export async function click(
   const input = inputOf(page);
   const mouse = input.pointer;
   const which = mouseButton(button);
+  // Native clicks send another mouse move immediately before pressing.
   const allowNativeClick =
-    !pointerOnly && !humanize && (count === 1 || count === 2) && (which === "left" || which === "middle") && page.frameSessions.size === 0 && (await canUseNativeInput(page));
+    beforePress === null && !humanize && (count === 1 || count === 2) && (which === "left" || which === "middle") && page.frameSessions.size === 0 && (await canUseNativeInput(page));
   const press = async () => {
     if (allowNativeClick && mouse.interception === null && mouse.pressedButton === null) {
-      if (await nativeMouseClick(page, roundCoordinate(x), roundCoordinate(y), which, count, verify)) {
+      if (await nativeMouseClick(page, roundCoordinate(x), roundCoordinate(y), which, count)) {
         mouse.position = [x, y];
         return;
       }
@@ -1148,7 +1166,16 @@ export async function click(
     }
     if (beforePress !== null) {
       await mouse.move(x, y, humanize);
-      await (typeof beforePress === "function" ? beforePress() : beforePress.verify());
+      if (typeof beforePress === "function") {
+        await beforePress();
+      } else {
+        await beforePress.verify();
+        const hit = await page.call(`(el, x, y) =>
+          el.isConnected && ardiaBrowse.hitTest(el, x, y) === null &&
+          (!el.labels?.length || el.contains(el.getRootNode().elementFromPoint(x, y)))`,
+          [element, roundCoordinate(x), roundCoordinate(y)], { frame: element.frame, read: true });
+        if (hit !== true) throw new BrowseError("The click point no longer hits the recorded button", null, "ambiguous");
+      }
       await mouse.down(which);
       await mouse.up(which);
       return;

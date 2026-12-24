@@ -133,6 +133,13 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
     };
     const unchanged = await replay('<button id="details">Reveal details</button>');
     const lateName = await replay(`<button id="details" onpointermove="this.setAttribute('aria-label', 'Other action')">Reveal details</button>`);
+    const moved = await replay(`<button id="details" style="position:fixed;left:10px;top:30px;z-index:1"
+      onpointermove="this.style.left = '400px'">Reveal details</button>
+      <button style="position:fixed;left:10px;top:30px;width:150px">Another action</button>`);
+    const clipped = (attributes = "") => `<div style="overflow:hidden;width:100px;height:50px">
+      <button id="details" style="margin-left:-500px;white-space:nowrap" ${attributes}>Reveal details</button></div>`;
+    const offscreen = await replay(clipped());
+    const renamedOnFocus = await replay(clipped(`onfocus="this.setAttribute('aria-label', 'Other action')"`));
     const overlay = '<div id="cover" style="position:fixed;inset:0;z-index:5">Temporary overlay</div>';
     const afterEscape = await replay('<button id="details">Reveal details</button>' + overlay);
     const changedOnEscape = await replay('<button id="details">Reveal details</button><button id="copy">Another action</button>' + overlay +
@@ -158,11 +165,14 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
 
     expect({
       command: click.command, recorded: click.action.recorded_selector, fingerprint: click.action.fingerprint, candidates: click.action.candidates,
-      unchanged, lateName, afterEscape, changedOnEscape, otherSameName, renamed, ambiguous, missing, disagreed, cssAmbiguous,
+      unchanged, lateName, moved, offscreen, renamedOnFocus, afterEscape, changedOnEscape, otherSameName, renamed, ambiguous, missing, disagreed, cssAmbiguous,
     }).toEqual({
       command: ["click", "#details"], recorded: "#details", fingerprint: { role: "button", name, exact: true }, candidates: [],
       unchanged: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
       lateName: { status: 1, code: "not_found", tier: "fingerprint", clicks: "0" },
+      moved: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
+      offscreen: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
+      renamedOnFocus: { status: 1, code: "not_found", tier: "fingerprint", clicks: "0" },
       afterEscape: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
       changedOnEscape: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
       otherSameName: { status: 0, code: null, tier: "fingerprint", clicks: "1" },

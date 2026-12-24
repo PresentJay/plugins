@@ -1510,8 +1510,8 @@ plain rule, and what a rule can't fix is kept as structured data for whoever fix
   one same-named button can stand in for the original. The click rechecks its target before dispatch. If an
   overlay blocks the click, replay can press Escape and retry once on the same verified node.
   To choose a different target, pass an explicit locator to `flow heal`. Newly saved exact button steps
-  require a CLI that understands their recorded selector field. Resave earlier CSS button recordings with
-  that CLI before sharing them with users who may run an older version.
+  require a CLI that understands their recorded selector field. Record the click again with that CLI to
+  capture an exact button match. Resaving an earlier CSS-only recording keeps it CSS-only.
 - **Checks.** Loading a version 2 file also refuses an action of an unknown type or with other fields, a candidate
   the guardrails below refuse, a `{{param}}` that isn't one of its params, a page step whose `argv` names another
   command (so no `eval` can hide in one), an `open` off the flow's hosts, and an action flow with no element action.

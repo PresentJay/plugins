@@ -448,7 +448,7 @@ describe("flow save v2", () => {
   test("a known secret in a CSS button name is not saved", () => {
     const steps = recordedSteps("");
     steps[2]!.command = steps[2]!.replay = ["click", "#details"];
-    Object.assign(steps[2]!, { buttonFingerprint: { role: "button", name: "Reveal fixture-secret" } });
+    Object.assign(steps[2]!, { buttonFingerprint: { role: "button", name: "Reveal fixture-secret", exact: true } });
     const [flow] = buildFlow("details", steps as never, {}, null, null, "", ["fixture-secret"], true);
     expect(flow["steps"][2]["action"]["fingerprint"]).toBeNull();
     expect(JSON.stringify(flow)).not.toContain("fixture-secret");

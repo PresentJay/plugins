@@ -10,13 +10,13 @@ import { cmdNetwork } from "../src/browse/capture/network.ts";
 import { captureOf, rememberShotBytes, shotBytesOf } from "../src/browse/capture/store.ts";
 import { cmdScreenshot } from "../src/browse/media/commands.ts";
 import { encodePng } from "../src/browse/media/png.ts";
-import { closedMenu, mouseClickBatch, mouseStroke } from "../src/browse/act/pointer.ts";
+import { click, closedMenu, mouseClickBatch, mouseStroke, PREPARE_ACTION } from "../src/browse/act/pointer.ts";
 import { Ctx } from "../src/browse/commands/ctx.ts";
 import { SOCKET_FILE } from "../src/browse/daemon/announce.ts";
 import { BrowseError, OutcomeUnknown, PageBusy } from "../src/browse/daemon-errors.ts";
 import { Input, installInput } from "../src/browse/input/input.ts";
 import { answerFields, begin } from "../src/browse/metrics.ts";
-import { Page } from "../src/browse/state/page.ts";
+import { Element, Page } from "../src/browse/state/page.ts";
 import { State } from "../src/browse/state/state.ts";
 import { canUseNativeClickBatch, nativeKey, nativeMouseClick, nativeMouseClickBatch, nativeScreenshot, nativeText, nativeWheel, tabCapabilities } from "../src/browse/state/tabtools.ts";
 
@@ -172,6 +172,33 @@ describe("tabs.diagnostics CLI integration", () => {
 });
 
 describe("tabs.input CLI integration", () => {
+  test("a guarded click refuses a point covered during verification even with native input available", async () => {
+    const sock = await startControlSocket((method) => {
+      if (method === "methods") return { result: [{ name: "tabs.input" }] };
+      return { result: { acked: true } };
+    });
+    try {
+      const { page, cdpCalls } = makeFakePage(sock.dir);
+      const element = new Element("F1", "button", 42, "#details");
+      let covered = false;
+      page.call = (async (fn: string) => {
+        if (fn === PREPARE_ACTION) return { connected: true, box: true, top: [120, 80], width: 800, height: 600 };
+        if (fn.includes("visualViewport")) return 1;
+        if (fn.includes("ardiaBrowse.hitTest")) return !covered;
+        return {};
+      }) as Page["call"];
+
+      await expect(click(page, element, false, 1, "left", { verify: async () => {
+        covered = true;
+      } })).rejects.toMatchObject({ code: "ambiguous" });
+      expect(cdpCalls.filter(({ method }) => method === "Input.dispatchMouseEvent").map(({ params }) => params))
+        .toEqual([{ type: "mouseMoved", x: 120, y: 80 }]);
+      expect(sock.calls.some(({ method }) => method === "tabs.input")).toBe(false);
+    } finally {
+      await sock.close();
+    }
+  });
+
   test("stateless clicks, wheel, unmodified keys, and text route natively while down/up, chords, allowNative=false, and OOPIFs stay on CDP", async () => {
     const sock = await startControlSocket((method, params) => {
       if (method === "methods") return { result: [{ name: "tabs.diagnostics" }, { name: "tabs.input" }] };
@@ -195,10 +222,7 @@ describe("tabs.input CLI integration", () => {
       expect(inputFlag).toBe(true);
       expect(cdpCalls).toHaveLength(0);
 
-      await expect(nativeMouseClick(page, 120, 80, "left", 1, async () => {
-        throw new Error("button changed before dispatch");
-      })).rejects.toThrow("button changed before dispatch");
-      expect(await nativeMouseClick(page, 120, 80, "left", 2, async () => {})).toBe(true);
+      expect(await nativeMouseClick(page, 120, 80, "left", 2)).toBe(true);
       expect(await nativeWheel(page, 120, 80, 0, 240)).toBe(true);
       expect(await nativeText(page, "hello world")).toBe(true);
       expect(await nativeText(page, "bad\0text")).toBe(false);
