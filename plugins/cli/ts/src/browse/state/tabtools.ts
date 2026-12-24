@@ -298,13 +298,12 @@ async function pinchZoomed(page: Page): Promise<boolean> {
   }
 }
 
-async function sendTabInput(page: Page, actionLabel: string, params: Record<string, unknown>, expectSent = false, verify?: () => Promise<void>): Promise<boolean> {
+async function sendTabInput(page: Page, actionLabel: string, params: Record<string, unknown>, expectSent = false): Promise<boolean> {
   if (page.crashed) return false;
   const caps = await tabCapabilities(page.state);
   if (!caps.input) return false;
   const tab = await appTabOf(page.state, page);
   if (tab === null) return false;
-  await verify?.();
   try {
     const reply = record(await appCall(page.state, TAB_INPUT_METHOD, { tab, ...params }, INPUT_TIMEOUT));
     const ok = expectSent ? reply["sent"] === true : reply["acked"] === true;
@@ -335,7 +334,8 @@ export async function nativeMouseClick(page: Page, x: number, y: number, button:
   if (!(await canUseNativeInput(page))) return false;
   if (await pinchZoomed(page)) return false;
   const action = clickCount === 2 ? "dblclick" : "click";
-  return sendTabInput(page, action, { action, x, y, button }, false, verify);
+  await verify?.();
+  return sendTabInput(page, action, { action, x, y, button });
 }
 
 export async function nativeMouseClickBatch(
