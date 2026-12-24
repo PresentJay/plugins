@@ -1060,11 +1060,15 @@ function isDict(value: unknown): boolean {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-export async function domClick(page: Page, element: Element, error: BrowseError): Promise<void> {
-  let clicked = await page.call(ACTIONS_DOM_CLICK, [element], { frame: element.frame });
+export async function domClick(page: Page, element: Element, error: BrowseError, verify?: () => Promise<void>): Promise<void> {
+  const dispatch = async () => {
+    await verify?.();
+    return page.call(ACTIONS_DOM_CLICK, [element], { frame: element.frame });
+  };
+  let clicked = await dispatch();
   if (isDict(clicked)) {
     const unblocked = async () => {
-      clicked = await page.call(ACTIONS_DOM_CLICK, [element], { frame: element.frame });
+      clicked = await dispatch();
       return !isDict(clicked);
     };
     if ((await poll(unblocked, CLOSING_MODAL_WAIT)) && clicked) flag("dom_click_waited_for_modal", true);
@@ -1094,9 +1098,11 @@ export async function click(
   humanize: boolean,
   count = 1,
   button = "left",
-  beforePress: (() => Promise<void>) | null = null,
+  beforePress: (() => Promise<void>) | { verify: () => Promise<void> } | null = null,
   position: Position | null = null,
 ): Promise<void> {
+  const pointerOnly = typeof beforePress === "function";
+  const verify = pointerOnly ? undefined : beforePress?.verify;
   if (position !== null) flag("click_with_position", true);
   let x: number;
   let y: number;
@@ -1108,44 +1114,44 @@ export async function click(
     primed = page.loader(element.frame) === loader ? ((facts["counts"] as Counts | null | undefined) ?? null) : null;
   } catch (error) {
     if (!(error instanceof BrowseError)) throw error;
-    if (error.code === "not_visible" && position === null && beforePress === null) {
+    if (error.code === "not_visible" && position === null && !pointerOnly) {
       let standIn = await visibleLabel(page, element);
       if (standIn !== null) {
         flag("clicked_label_of_hidden_input", true);
-        await click(page, standIn, humanize, count, button);
+        await click(page, standIn, humanize, count, button, beforePress);
         page.state.clickNote = `${element.label} is hidden and drawn by its label, so the click went to the label`;
         return;
       }
       standIn = await visibleContent(page, element);
       if (standIn === null) throw error;
       flag("clicked_visible_content", true);
-      await click(page, standIn, humanize, count, button);
+      await click(page, standIn, humanize, count, button, beforePress);
       page.state.clickNote = `${element.label} has no box of its own, so the click went to its visible content`;
       return;
     }
-    if (beforePress !== null || position !== null || error.code !== "outside_viewport" || count !== 1 || button !== "left") throw error;
-    await domClick(page, element, error);
+    if (pointerOnly || position !== null || error.code !== "outside_viewport" || count !== 1 || button !== "left") throw error;
+    await domClick(page, element, error, verify);
     return;
   }
   const input = inputOf(page);
   const mouse = input.pointer;
   const which = mouseButton(button);
   const allowNativeClick =
-    beforePress === null && !humanize && (count === 1 || count === 2) && (which === "left" || which === "middle") && page.frameSessions.size === 0 && (await canUseNativeInput(page));
+    !pointerOnly && !humanize && (count === 1 || count === 2) && (which === "left" || which === "middle") && page.frameSessions.size === 0 && (await canUseNativeInput(page));
   const press = async () => {
-    if (beforePress !== null) {
-      await mouse.move(x, y, humanize);
-      await beforePress();
-      await mouse.down(which);
-      await mouse.up(which);
-      return;
-    }
     if (allowNativeClick && mouse.interception === null && mouse.pressedButton === null) {
-      if (await nativeMouseClick(page, roundCoordinate(x), roundCoordinate(y), which, count)) {
+      if (await nativeMouseClick(page, roundCoordinate(x), roundCoordinate(y), which, count, verify)) {
         mouse.position = [x, y];
         return;
       }
       await page.requireVisible();
+    }
+    if (beforePress !== null) {
+      await mouse.move(x, y, humanize);
+      await (typeof beforePress === "function" ? beforePress() : beforePress.verify());
+      await mouse.down(which);
+      await mouse.up(which);
+      return;
     }
     if (humanize || count === 1) {
       await mouse.click(x, y, which, count, humanize, false);

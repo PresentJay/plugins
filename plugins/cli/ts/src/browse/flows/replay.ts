@@ -132,7 +132,8 @@ export async function replayStep(
     if (usesCapturedButton(step)) {
       const argv = fingerprintArgv(action, action.fingerprint, values);
       const command = step.command;
-      const selector = command?.length === 2 && command[0] === "click" ? fill(command[1] as string, values) : undefined;
+      const recorded = action.recorded_selector ?? (command?.length === 2 && command[0] === "click" ? command[1] : undefined);
+      const selector = recorded === undefined ? undefined : fill(recorded, values);
       if (selector !== undefined && (selector.includes(REDACTED) || unfilled([selector]).length > 0)) {
         return outcome(false, null, null, { fatal: "the recorded CSS selector needs a value the flow does not have" });
       }

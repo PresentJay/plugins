@@ -1506,8 +1506,12 @@ plain rule, and what a rule can't fix is kept as structured data for whoever fix
   before snapshot leaves its name unmasked. A password field or an incomplete frame or shadow-root check
   leaves the click with its CSS locator. Replay can find the button by exact role and name when its saved CSS
   selector no longer matches. Replay stops if the CSS selector matches more than one element or points to a
-  different element, or if the exact name is missing or shared by several buttons. To choose a different target,
-  pass an explicit locator to `flow heal`. Older CLI versions read these files with their own matching rules.
+  different element, or if the exact name is missing or shared by several buttons. With no matching CSS,
+  one same-named button can stand in for the original. The click rechecks its target before dispatch. If an
+  overlay blocks the click, replay can press Escape and retry once on the same verified node.
+  To choose a different target, pass an explicit locator to `flow heal`. Newly saved exact button steps
+  require a CLI that understands their recorded selector field. Resave earlier CSS button recordings with
+  that CLI before sharing them with users who may run an older version.
 - **Checks.** Loading a version 2 file also refuses an action of an unknown type or with other fields, a candidate
   the guardrails below refuse, a `{{param}}` that isn't one of its params, a page step whose `argv` names another
   command (so no `eval` can hide in one), an `open` off the flow's hosts, and an action flow with no element action.

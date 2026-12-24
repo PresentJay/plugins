@@ -21,6 +21,7 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
   const secret = "fixture-only-qvok339";
   let buttons = '<button id="details">Reveal details</button>';
   const pin = "4321";
+  const oldCLI = process.env["ARDIA_TEST_OLD_FLOW_CLI"];
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -63,19 +64,24 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
       return new Response(`<!doctype html><title>Details</title><main>${buttons}<output id="count">0</output></main>
         <script>for (const button of document.querySelectorAll('button')) {
           button.onclick = () => document.querySelector('#count').textContent++;
-        }</script>`, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } });
+        }
+        document.addEventListener("keydown", event => {
+          if (event.key === "Escape") document.querySelector("#cover")?.remove();
+        });</script>`, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } });
     },
   });
   const url = String(server.url);
 
-  async function browse(...args: string[]) {
+  async function browseWith(program: string, clientSession: string, ...args: string[]) {
     const env = { PATH: process.env["PATH"], HOME: home, ARDIA_DATA_DIR: data, ARDIA_TELEMETRY: "off", AGENT_BROWSER_CONTENT_BOUNDARIES: "0" };
-    const child = Bun.spawn([PROGRAM, "browse", "--port", String(port), "--session", session, "--json", ...args],
+    const child = Bun.spawn([program, "browse", "--port", String(port), "--session", clientSession, "--json", ...args],
       { env, cwd: root, stdout: "pipe", stderr: "pipe", signal: AbortSignal.timeout(15_000) });
     const [status, stdout, stderr] = await Promise.all([child.exited, child.stdout.text(), child.stderr.text()]);
     if (!stdout) throw new Error(`CLI did not return JSON for ${args[0]}: exit ${status}, ${stderr}`);
     return { status, answer: JSON.parse(stdout), output: stdout + stderr };
   }
+
+  const browse = (...args: string[]) => browseWith(PROGRAM, session, ...args);
 
   async function ok(...args: string[]) {
     const result = await browse(...args);
@@ -126,6 +132,16 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
       return { status, code: attempt?.code ?? null, tier: attempt?.tier, clicks: (await ok("get", "text", "#count")).text };
     };
     const unchanged = await replay('<button id="details">Reveal details</button>');
+    const lateName = await replay(`<button id="details" onpointermove="this.setAttribute('aria-label', 'Other action')">Reveal details</button>`);
+    const overlay = '<div id="cover" style="position:fixed;inset:0;z-index:5">Temporary overlay</div>';
+    const afterEscape = await replay('<button id="details">Reveal details</button>' + overlay);
+    const changedOnEscape = await replay('<button id="details">Reveal details</button><button id="copy">Another action</button>' + overlay +
+      `<script>document.addEventListener("keydown", event => {
+        if (event.key !== "Escape") return;
+        document.querySelector("#details").remove();
+        document.querySelector("#copy").textContent = "Reveal details";
+      });</script>`);
+    const otherSameName = await replay('<button id="another-record">Reveal details</button>');
     const renamed = await replay('<button id="details-new">Reveal details</button>');
     const ambiguous = await replay('<button id="details">Reveal details</button><button id="copy">Reveal details</button>');
     const missing = await replay('<button id="details" aria-label="A different action">Reveal details</button>');
@@ -141,17 +157,49 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
       .toEqual({ loads: 0, clicks: "0" });
 
     expect({
-      command: click.command, fingerprint: click.action.fingerprint, candidates: click.action.candidates,
-      unchanged, renamed, ambiguous, missing, disagreed, cssAmbiguous,
+      command: click.command, recorded: click.action.recorded_selector, fingerprint: click.action.fingerprint, candidates: click.action.candidates,
+      unchanged, lateName, afterEscape, changedOnEscape, otherSameName, renamed, ambiguous, missing, disagreed, cssAmbiguous,
     }).toEqual({
-      command: ["click", "#details"], fingerprint: { role: "button", name, exact: true }, candidates: [],
+      command: ["click", "#details"], recorded: "#details", fingerprint: { role: "button", name, exact: true }, candidates: [],
       unchanged: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
+      lateName: { status: 1, code: "not_found", tier: "fingerprint", clicks: "0" },
+      afterEscape: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
+      changedOnEscape: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
+      otherSameName: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
       renamed: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
       ambiguous: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
       missing: { status: 1, code: "not_found", tier: "fingerprint", clicks: "0" },
       disagreed: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
       cssAmbiguous: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
     });
+  });
+
+  test.skipIf(!oldCLI)("older readers refuse new guarded actions and can replay earlier files loosely", async () => {
+    const old = (...args: string[]) => browseWith(oldCLI as string, "flow-button-older", ...args);
+    buttons = '<button id="details">Reveal details</button>';
+    await ok("open", url);
+    await ok("click", "#details");
+    const saved = await ok("flow", "save", "reader-check", "--actions");
+    const before = loadCount;
+    const refused = await old("flow", "run", "reader-check", "--yes");
+    expect(refused.status).toBe(1);
+    expect(refused.answer.error).toContain("fields a flow doesn't have");
+    expect(loadCount).toBe(before);
+
+    const original = JSON.parse(fs.readFileSync(saved.path, "utf8"));
+    delete original.steps.at(-1).action.recorded_selector;
+    fs.writeFileSync(saved.path, JSON.stringify(original));
+    buttons = '<button id="details" aria-label="A different action">Reveal details</button>';
+    try {
+      const previous = await old("flow", "run", "reader-check", "--yes");
+      expect(previous.status, previous.output).toBe(0);
+      expect((await old("get", "text", "#count")).answer.data.text).toBe("1");
+      const current = await browse("flow", "run", "reader-check", "--yes");
+      expect(current.status).toBe(1);
+      expect((await ok("get", "text", "#count")).text).toBe("0");
+    } finally {
+      await old("close");
+    }
   });
 
   test("the name of a button cannot save a prefilled PIN masked by the snapshot", async () => {

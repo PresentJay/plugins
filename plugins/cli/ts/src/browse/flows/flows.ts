@@ -451,9 +451,9 @@ export function buildFlow(
   const runValues = values.map(([, value]) => value);
   const recordedAction = (step: Step, argv: string[]): Action | null => {
     const fingerprint = step.buttonFingerprint;
-    if (fingerprint && argv[0] === "click" && maskedPart(fingerprint.name, {}, secrets, values) === fingerprint.name &&
+    if (fingerprint?.exact === true && argv.length === 2 && argv[0] === "click" && maskedPart(fingerprint.name, {}, secrets, values) === fingerprint.name &&
         hardcodedValue(fingerprint.name, runValues) === null) {
-      return { type: "click", intent: intentOf("click", fingerprint, []), candidates: [], fingerprint };
+      return { type: "click", intent: intentOf("click", fingerprint, []), candidates: [], fingerprint, recorded_selector: argv[1] as string };
     }
     return actionFromReplay(argv);
   };

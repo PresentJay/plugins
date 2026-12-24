@@ -31,8 +31,8 @@ const FIND_BACKOFF: readonly number[] = [0.025, 0.05, 0.1, 0.15];
 const TEXT_OF = "(el) => (el.innerText != null ? el.innerText : el.textContent || '').trim()";
 const WORDS = /[\p{L}\p{N}\p{Mn}\p{Mc}\p{Pc}]+/gu;
 
-export type FindAct = (ctx: Ctx, page: Page, element: Element, ref: string, action: string, rest: string[], humanize: boolean) => Promise<Result>;
-export const findActions: { act: FindAct } = { act: (ctx, page, element, ref, action, rest, humanize) => findAct(ctx, page, element, ref, action, rest, humanize) };
+export type FindAct = (ctx: Ctx, page: Page, element: Element, ref: string, action: string, rest: string[], humanize: boolean, verify?: () => Promise<void>) => Promise<Result>;
+export const findActions: { act: FindAct } = { act: findAct };
 
 export function findArguments(given: readonly string[], name: string | null): [string, string[], string | null] {
   let locator = given[0] as string;
@@ -424,13 +424,26 @@ async function findWith(ctx: Ctx, argv: string[]): Promise<Result> {
   }
   const [element, role, name] = found;
   const selector = ctx.options["flow_selector"];
-  if (ctx.options["flow_fingerprint"] === true && typeof selector === "string") {
+  const verifySelector = async () => {
+    if (typeof selector !== "string") return;
     const remote = await page.call("(s) => ardiaBrowse.queryAll(s).slice(0, 2)", [selector], { frame, byValue: false, read: true });
     let matches = await page.elementsFrom(remote, frame, selector, 2);
     if (matches.length === 0) matches = await pierce.queryAll(page, frame, selector, 2);
     if (matches.length > 1 || (matches[0] !== undefined && matches[0].backendId !== element.backendId)) {
       throw new BrowseError("The recorded CSS selector does not uniquely agree with the button's role and name, so nothing was clicked", null, "ambiguous");
     }
+  };
+  let verify: (() => Promise<void>) | undefined;
+  if (ctx.options["flow_fingerprint"] === true) {
+    await verifySelector();
+    const loader = page.loader(frame);
+    verify = async () => {
+      await verifySelector();
+      const [current] = await findRole(ctx, page, frame, value, wantedName, exact);
+      if (page.mainFrame !== frame || page.loader(frame) !== loader || current.backendId !== element.backendId) {
+        throw new BrowseError("The recorded button changed while preparing the click", null, "ambiguous");
+      }
+    };
   }
   const action = rest[0] ?? "click";
   if (!FIND_ACTIONS.includes(action)) throw new Usage(`Unknown action '${action}' for find. Valid actions: ${FIND_ACTIONS.join(", ")}.`);
@@ -444,7 +457,7 @@ async function findWith(ctx: Ctx, argv: string[]): Promise<Result> {
   const seenAs = MATCHED_BY_TEXT.get(element);
   const viaText = seenAs === undefined ? null : `→ No ${role} is named "${seenAs}"; matched ${role} "${shownName(name)}" @${ref} by its visible text`;
   if (action !== "text") {
-    const acted = await findActions.act(ctx, page, element, ref, action, rest, ctx.humanize && !options["no_humanize"]);
+    const acted = await findActions.act(ctx, page, element, ref, action, rest, ctx.humanize && !options["no_humanize"], verify);
     if (viaText !== null) acted.notice = [viaText, acted.notice].filter(Boolean).join("\n");
     return acted;
   }

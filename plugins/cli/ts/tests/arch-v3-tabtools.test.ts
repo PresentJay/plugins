@@ -195,7 +195,10 @@ describe("tabs.input CLI integration", () => {
       expect(inputFlag).toBe(true);
       expect(cdpCalls).toHaveLength(0);
 
-      expect(await nativeMouseClick(page, 120, 80, "left", 2)).toBe(true);
+      await expect(nativeMouseClick(page, 120, 80, "left", 1, async () => {
+        throw new Error("button changed before dispatch");
+      })).rejects.toThrow("button changed before dispatch");
+      expect(await nativeMouseClick(page, 120, 80, "left", 2, async () => {})).toBe(true);
       expect(await nativeWheel(page, 120, 80, 0, 240)).toBe(true);
       expect(await nativeText(page, "hello world")).toBe(true);
       expect(await nativeText(page, "bad\0text")).toBe(false);

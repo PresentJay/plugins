@@ -173,6 +173,12 @@ export function parsePatch(raw: unknown): Patch {
   return raw as Patch;
 }
 
+function storedRoleName(name: string): string {
+  const normalized = joinedWords(name);
+  // A terminal ellipsis requests prefix matching, so trimming can change the locator.
+  return normalized.endsWith("…") && !name.endsWith("…") ? name : normalized;
+}
+
 export function applyPatch(flow: Json, patch: Patch, episodes: readonly Episode[] = []): { flow: Json; changes: Change[]; rejected: Rejection[] } {
   const next = structuredClone(flow);
   const values = runValues(flow, episodes);
@@ -190,7 +196,7 @@ export function applyPatch(flow: Json, patch: Patch, episodes: readonly Episode[
     let refused = false;
     for (const candidate of offered) {
       const normalized = candidate.by === "role" && typeof candidate.name === "string"
-        ? { ...candidate, name: joinedWords(candidate.name) } : candidate;
+        ? { ...candidate, name: storedRoleName(candidate.name) } : candidate;
       const problem = candidateProblem(candidate, values) ?? (normalized === candidate ? null : candidateProblem(normalized, values));
       if (problem) {
         rejected.push({ seq: item.seq, what: `${candidate.by} ${JSON.stringify(candidate.value)}`, why: problem });
@@ -203,7 +209,7 @@ export function applyPatch(flow: Json, patch: Patch, episodes: readonly Episode[
       else {
         const rawName = String(item.fingerprint.name ?? "");
         const role: Candidate = { by: "role", value: String(item.fingerprint.role ?? ""), name: rawName };
-        const name = joinedWords(rawName);
+        const name = storedRoleName(rawName);
         const problem = candidateProblem(role, values) ?? candidateProblem({ ...role, name }, values);
         if (problem) {
           rejected.push({ seq: item.seq, what: `fingerprint ${role.value} "${role.name}"`, why: problem });
@@ -223,9 +229,9 @@ export function applyPatch(flow: Json, patch: Patch, episodes: readonly Episode[
     const captured = action.fingerprint?.exact === true ? action.fingerprint : null;
     const capturedName = captured === null ? null : joinedWords(captured.name);
     const replacements = captured === null ? good : good.filter((candidate) =>
-      candidate.by !== "role" || candidate.value !== captured.role || candidate.name !== capturedName);
+      candidate.by !== "role" || candidate.value !== captured.role || joinedWords(candidate.name ?? "") !== capturedName);
     // An older episode can propose a loose candidate for this same exact identity.
-    if (captured !== null && fingerprint?.role === captured.role && fingerprint.name === capturedName) fingerprint = undefined;
+    if (captured !== null && fingerprint?.role === captured.role && joinedWords(fingerprint.name) === capturedName) fingerprint = undefined;
     const retargeting = captured !== null && (replacements.length > 0 || fingerprint !== undefined);
     if (retargeting && fingerprint === undefined) fingerprint = null;
     if (captured !== null && !retargeting && (intent === undefined || offered.length > 0 || item.fingerprint !== undefined)) {
@@ -233,7 +239,10 @@ export function applyPatch(flow: Json, patch: Patch, episodes: readonly Episode[
       continue;
     }
     let promoted = action.candidates;
-    if (retargeting) promoted = replacements.slice(0, MAX_CANDIDATES);
+    if (retargeting) {
+      promoted = replacements.slice(0, MAX_CANDIDATES);
+      delete action.recorded_selector;
+    }
     else if (captured === null) {
       const kept = sortCandidates(action.candidates.filter((candidate) => !good.some((given) => same(given, candidate))));
       promoted = [...good, ...kept].slice(0, MAX_CANDIDATES);

@@ -292,7 +292,7 @@ describe("flow save v2", () => {
   test("a CSS click on a uniquely named button saves its exact accessible identity", () => {
     const steps = recordedSteps("");
     steps[2]!.command = steps[2]!.replay = ["click", "#details"];
-    Object.assign(steps[2]!, { buttonFingerprint: { role: "button", name: "Reveal details" } });
+    Object.assign(steps[2]!, { buttonFingerprint: { role: "button", name: "Reveal details", exact: true } });
     const [flow] = buildFlow("details", steps as never, {}, null, null, "", [], true);
     expect(flow["steps"][2]).toMatchObject({
       command: ["click", "#details"],
@@ -401,6 +401,10 @@ describe("flow save v2", () => {
     expect(patched({ seq: 1, candidates: [{ ...spacedLocator, name: " New\t target " }] })).toMatchObject({
       fingerprint: null, candidates: [{ ...spacedLocator, name: "New target" }],
     });
+    const literal = { role: "button", name: "More… " };
+    expect(patched({ seq: 1, fingerprint: literal }).fingerprint).toEqual(literal);
+    const locator = { by: "role" as const, value: "button", name: literal.name };
+    expect(patched({ seq: 1, candidates: [locator] }).candidates).toEqual([locator]);
   });
 
   test("unmarked browser and CSS button fingerprints keep their existing replay behavior", async () => {
