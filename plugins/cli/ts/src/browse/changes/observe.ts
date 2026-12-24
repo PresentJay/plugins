@@ -862,19 +862,19 @@ export function reusable(state: State, page: Page, seen: Seen | null): View | nu
   return frame === seen.frame && loader === seen.loader && (loader || "") === seen.view.loader ? seen.view : null;
 }
 
-export type OnBeforeAxTree = (...args: [...Parameters<OnAxTree>, readonly Node[]]) => void;
+export type OnBeforeAxTree = (...args: [...Parameters<OnAxTree>, readonly Node[]]) => Promise<void>;
 
-async function viewBefore(state: State, page: Page, action: string, onAxTree?: OnBeforeAxTree): Promise<View | null> {
+async function viewBefore(state: State, page: Page, action: string, onAxTree?: OnBeforeAxTree, optional = false): Promise<View | null> {
   try {
-    const frames: Parameters<OnAxTree>[] = [];
-    const captured = await raceDialog(page, async () => {
+    return await raceDialog(page, async () => {
+      const frames: Parameters<OnAxTree>[] = [];
       const nodes = onAxTree ? await collectSnapshot(state, page, null, true, { onAxTree: (frame, raw) => frames.push([frame, raw]) }) : null;
-      return { seen: await view(state, page, nodes), nodes };
+      const seen = await view(state, page, nodes);
+      if (onAxTree && nodes) for (const frame of frames) await onAxTree(...frame, nodes);
+      return seen;
     }, action, false);
-    if (onAxTree && captured.nodes) for (const frame of frames) onAxTree(...frame, captured.nodes);
-    return captured.seen;
   } catch (error) {
-    if (error instanceof ConnectionLost || !(error instanceof BrowseError) || error.code === "dialog_blocked") throw error;
+    if (!(error instanceof BrowseError) || error.code === "dialog_blocked" || (error instanceof ConnectionLost && !optional)) throw error;
     return null;
   }
 }
@@ -1059,9 +1059,10 @@ export async function observe<T>(
   }
   const group = batch?.pending ?? null;
   const reused = group === null && batch !== undefined ? reusable(state, page, batch.previous) : null;
+  const hasBefore = group !== null || reused !== null;
   // A reused view can still describe changes, but the button name must come from the current DOM.
-  const fresh = onBeforeAxTree || (group === null && reused === null)
-    ? await viewBefore(state, page, actionName(ctx), onBeforeAxTree) : null;
+  const fresh = onBeforeAxTree || !hasBefore
+    ? await viewBefore(state, page, actionName(ctx), onBeforeAxTree, hasBefore) : null;
   const before = group !== null ? group.before : (reused ?? fresh);
   const watch = group !== null ? group.watch : new NetworkWatch(page);
   const receipts = group !== null ? group.receipts : new ReceiptWatch(page);

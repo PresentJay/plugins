@@ -12,6 +12,7 @@ import { Element, type Page } from "../src/browse/state/page.ts";
 import type { State } from "../src/browse/state/state.ts";
 import { begin, buttonClickRecorder, end, logOf } from "../src/browse/flows/flowlog.ts";
 import { BrowseError, OutcomeUnknown } from "../src/browse/daemon-errors.ts";
+import { FLOWLOG_PASSWORD_ECHO } from "../src/browse/js/index.ts";
 import { type Action, actionFromReplay, actionProblem, candidateArgv, candidatesFromSelector, fingerprintArgv } from "../src/browse/flows/actions.ts";
 import { addEpisodes, applyPatch, loadEpisodes, proposals, runValues } from "../src/browse/flows/episodes.ts";
 import { driftReport, fixtureFiles, fixturePage, lostFields, shapeDrift, writeFixture } from "../src/browse/flows/fixture.ts";
@@ -308,17 +309,20 @@ describe("flow save v2", () => {
     let clicked: number[] = [];
     const state = { current: "t1", pages: new Map() } as unknown as State;
     const page = {
-      url, state, mainFrame: "f", sessionFor: () => "s",
+      url, state, mainFrame: "f", sessionFor: () => "s", loader: () => "l",
       send: async () => ({ nodes }),
       resolveBackend: async (id: number) => new Element("f", "node", id, ""),
-      call: () => { throw new Error("An exact fingerprint must not look for matching visible text"); },
+      call: (fn: string) => {
+        if (fn === FLOWLOG_PASSWORD_ECHO) return false;
+        throw new Error("An exact fingerprint must not look for matching visible text");
+      },
     } as unknown as Page;
     state.pages.set("t1", page);
     const ctx = new Ctx(state, {}, "/", {}, null);
     const record = async () => {
       const step = await begin(ctx, "click", ["#details"]);
       const masked = nodes.map(({ backendDOMNodeId, name }) => new Node("button", name.value, "", new Map(), backendDOMNodeId, [], null, null, null, "f"));
-      buttonClickRecorder(state, page, new Element("f", "node", 1, "#details"))?.("f", nodes, masked);
+      await buttonClickRecorder(state, page, new Element("f", "node", 1, "#details"))?.("f", nodes, masked);
       await end(ctx, step, null);
     };
     await record();
@@ -359,13 +363,28 @@ describe("flow save v2", () => {
     expect(proposals(flow, [olderEpisode])).toEqual([]);
     const explicit = applyPatch(flow, { steps: [{ seq: 1, selector: "#replacement" }] });
     expect(explicit.rejected).toEqual([]);
-    expect(validate(explicit.flow)["steps"][0].action.fingerprint.exact).toBeUndefined();
+    expect(validate(explicit.flow)["steps"][0].action.fingerprint).toBeNull();
 
     // An older reader may already have promoted the loose match before this CLI loads the flow.
     action.candidates = [{ by: "role", value: "button", name: "Reveal details" }];
     nodes = [button(1, "A different action")];
     expect((await play()).outcomes[0]).toMatchObject({ ok: false, attempts: [{ code: "not_found" }] });
     expect(clicked).toEqual([]);
+
+    const [oldRole] = action.candidates;
+    const patched = (change: Parameters<typeof applyPatch>[1]["steps"][number]) =>
+      validate(applyPatch(flow, { steps: [change] }, [olderEpisode]).flow)["steps"][0].action;
+    expect(patched({ seq: 1, intent: "show details" })).toMatchObject({ fingerprint: action.fingerprint, candidates: [oldRole] });
+    expect(patched({ seq: 1, candidates: [oldRole!] })).toMatchObject({ fingerprint: action.fingerprint });
+    expect(patched({ seq: 1, selector: "#replacement" })).toMatchObject({
+      fingerprint: null, candidates: [{ by: "css", value: "#replacement" }],
+    });
+    expect(patched({ seq: 1, candidates: [{ by: "testid", value: "replacement" }] })).toMatchObject({
+      fingerprint: null, candidates: [{ by: "testid", value: "replacement" }],
+    });
+    expect(patched({ seq: 1, fingerprint: { role: "button", name: "New target" } })).toMatchObject({
+      fingerprint: { role: "button", name: "New target" }, candidates: [],
+    });
   });
 
   test("unmarked browser and CSS button fingerprints keep their existing replay behavior", async () => {

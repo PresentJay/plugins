@@ -5,6 +5,7 @@ import { fieldTarget } from "../../src/browse/commands/batch.ts";
 import { dispatch } from "../../src/browse/commands/all.ts";
 import { Ctx } from "../../src/browse/commands/ctx.ts";
 import { BrowseError, ConnectionLost } from "../../src/browse/daemon-errors.ts";
+import { FLOWLOG_PASSWORD_ECHO } from "../../src/browse/js/index.ts";
 import { renderPlain } from "../../src/browse/daemon/render.ts";
 import { observe } from "../../src/browse/changes/observe.ts";
 import { logOf } from "../../src/browse/flows/flowlog.ts";
@@ -87,6 +88,7 @@ class FormBrowser {
       return FIELDS[selector] ? { type: "object", subtype: "node", objectId: selector } : { type: "object", subtype: "null" };
     }
     if (source === CLICKABLES) return { value: { known: [], hints: [], fresh: 0, title: "Form" } };
+    if (source === FLOWLOG_PASSWORD_ECHO) return { value: false };
     if (source === FIELD_FACTS) {
       if (target === "#boom") return { value: { tag: "div", editable: false, disabled: false, kind: null, shown: true } };
       return { value: { tag: "input", type: "text", editable: true, disabled: false, value: "", kind: null, shown: true, connected: true } };
@@ -157,6 +159,22 @@ describe("a batch looks at the page once around a run of independent field lines
       Array.from({ length: 3 }, () => ({ role: "button", name: "Save", exact: true })),
     );
     expect(browser.count("Input.dispatchMouseEvent")).toBe(9);
+  });
+
+  test("losing the optional AX read does not block a click with a reusable view", async () => {
+    const { state, browser } = setup();
+    const send = browser.send.bind(browser);
+    browser.send = async (method, params) => {
+      if (method === "Accessibility.getFullAXTree" && browser.count(method) === 2) {
+        browser.sent.push(method);
+        throw new ConnectionLost();
+      }
+      return send(method, params);
+    };
+    const { results } = await batch(state, ["click #go", "click #go"]);
+    expect(results.map((line) => line.success)).toEqual([true, true]);
+    expect(browser.counts.mousedown).toBe(2);
+    expect(logOf(state).steps.at(-1)?.buttonFingerprint).toBeUndefined();
   });
 
   test("a held line that fails still reports what the lines before it changed", async () => {

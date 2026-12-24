@@ -215,11 +215,22 @@ export function applyPatch(flow: Json, patch: Patch, episodes: readonly Episode[
       } else intent = item.intent;
     }
     if (refused) continue;
-    const merged = sortCandidates([...good, ...action.candidates.filter((candidate) => !good.some((given) => same(given, candidate)))]);
-    const promoted = [...good, ...merged.filter((candidate) => !good.some((given) => same(given, candidate)))].slice(0, MAX_CANDIDATES);
+    const captured = action.fingerprint?.exact === true ? action.fingerprint : null;
+    const replacements = captured === null ? good : good.filter((candidate) =>
+      candidate.by !== "role" || candidate.value !== captured.role || candidate.name !== captured.name);
+    // An older episode can propose a loose candidate for this same exact identity.
+    if (captured !== null && fingerprint?.role === captured.role && fingerprint.name === captured.name) fingerprint = undefined;
+    const retargeting = captured !== null && (replacements.length > 0 || fingerprint !== undefined);
+    if (retargeting && fingerprint === undefined) fingerprint = null;
+    if (captured !== null && !retargeting && intent === undefined) continue;
+    let promoted = action.candidates;
+    if (retargeting) promoted = replacements.slice(0, MAX_CANDIDATES);
+    else if (captured === null) {
+      const kept = sortCandidates(action.candidates.filter((candidate) => !good.some((given) => same(given, candidate))));
+      promoted = [...good, ...kept].slice(0, MAX_CANDIDATES);
+    }
     action.candidates = promoted;
     if (fingerprint !== undefined) action.fingerprint = fingerprint;
-    else if (good.length > 0 && action.fingerprint?.exact === true) delete action.fingerprint.exact;
     if (intent !== undefined) action.intent = intent;
     changes.push({ seq: item.seq, candidates: promoted, ...(fingerprint !== undefined ? { fingerprint } : {}), ...(intent !== undefined ? { intent } : {}), why: "a patch" });
   }

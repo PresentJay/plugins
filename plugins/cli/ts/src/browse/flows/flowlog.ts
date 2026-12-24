@@ -9,7 +9,7 @@ import { hooks } from "../commands/index.ts";
 import { type Flags, leadingSelector, parse, SELECTOR_ALIAS, withSelector } from "../commands/parse.ts";
 import { BrowseError, ConnectionLost, Usage } from "../daemon-errors.ts";
 import * as flowurl from "../flowurl.ts";
-import { FLOWLOG_FIELD } from "../js/index.ts";
+import { FLOWLOG_FIELD, FLOWLOG_PASSWORD_ECHO } from "../js/index.ts";
 import { walk } from "../snapshot/tree.ts";
 import type { Element, Page } from "../state/page.ts";
 import { candidatesFromSelector } from "./actions.ts";
@@ -19,7 +19,7 @@ import { parseRef } from "../state/refs.ts";
 import type { State } from "../state/state.ts";
 import { own } from "../engine/command.ts";
 import { codePoints } from "../../util/codepoints.ts";
-import { joinedWords } from "../../util/space.ts";
+import { joinedWords, SPACE_CLASS } from "../../util/space.ts";
 import { hostnameOf, urlsplit } from "../../util/url.ts";
 
 export const STEP_LIMIT = 200;
@@ -433,7 +433,7 @@ export function buttonClickRecorder(state: State, page: Page, element: Element):
   const argv = step?.replay;
   if (!step || argv?.length !== 2 || argv[0] !== "click" || candidatesFromSelector(argv[1] as string)[0]?.by !== "css") return;
   if (element.frame !== page.mainFrame) return;
-  return (frame, nodes, maskedNodes) => {
+  return async (frame, nodes, maskedNodes) => {
     if (frame !== element.frame || frame !== page.mainFrame) return;
     const [buttons] = roleCandidates(nodes, "button", null, false);
     const picked = buttons.find(([node]) => node["backendDOMNodeId"] === element.backendId);
@@ -442,9 +442,12 @@ export function buttonClickRecorder(state: State, page: Page, element: Element):
     const identity = fingerprintOf({ role: "button", name });
     if (identity?.name !== name || name.includes("{{") || redact(name) !== name) return;
     const masked = [...walk(maskedNodes)].find((node) => node.frame === frame && node.backend === element.backendId && node.role === "button");
-    if (masked && joinedWords(masked.name) === name && buttons.filter(([, other]) => other === name).length === 1) {
-      step.buttonFingerprint = { ...identity, exact: true };
-    }
+    if (!masked || joinedWords(masked.name) !== name || buttons.filter(([, other]) => other === name).length !== 1) return;
+    // Chromium can obscure a native password in AX while exposing it in a nearby name.
+    const loader = page.loader(frame);
+    const echoesPassword = await within(PROBE_BUDGET,
+      () => page.call(FLOWLOG_PASSWORD_ECHO, [name, SPACE_CLASS], { frame, read: true }));
+    if (echoesPassword === false && page.loader(frame) === loader) step.buttonFingerprint = { ...identity, exact: true };
   };
 }
 

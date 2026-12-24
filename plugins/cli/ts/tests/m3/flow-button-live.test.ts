@@ -32,6 +32,11 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
         <button id="submit">Submit</button>`, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } });
       if (pathname === "/prefilled") return new Response(`<!doctype html><title>Prefilled form</title>
         <input aria-label="PIN" value="${pin}"><button id="use-pin">Use ${pin}</button>`, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/native-password") return new Response(`<!doctype html><title>Prefilled password</title>
+        <input type="password" value="${secret}" aria-label="Password">
+        <input id="short" type="password" aria-label="Short password">
+        <button id="native-long">Use ${secret}</button><button id="native-short">Use xz</button>
+        <script>document.querySelector('#short').value = 'xz'</script>`, { headers: { "Content-Type": "text/html" } });
       if (pathname === "/framed") return new Response(`<!doctype html><title>Frames</title>
         <button id="outside" onclick="document.querySelector('#main-count').textContent++">${name}</button>
         <output id="main-count">0</output><iframe id="child" src="/child"></iframe>`, { headers: { "Content-Type": "text/html" } });
@@ -154,6 +159,46 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
       fingerprint: flow.steps.at(-1).action.fingerprint, status: replay.status,
       clicks: (await ok("get", "text", "#main-count")).text,
     }).toEqual({ fingerprint: null, status: 1, clicks: "0" });
+  });
+
+  test("a page-set native password echoed into a button name never becomes a saved fingerprint", async () => {
+    await ok("open", new URL("/native-password", url).href);
+    const { result } = await ok("cdp", "Accessibility.getFullAXTree");
+    const fields = result.nodes.filter((node: { role?: { value: string } }) => node.role?.value === "textbox");
+    expect(fields.map((node: { value?: { value: string } }) => node.value?.value)).toEqual([
+      "•".repeat(secret.length), "••",
+    ]);
+    await ok("click", "#native-long");
+    await ok("click", "#native-short");
+    const saved = await ok("flow", "save", "native-password", "--actions");
+    const { flow } = await ok("flow", "show", "native-password");
+    const savedJson = fs.readFileSync(saved.path, "utf8");
+    expect(savedJson).not.toContain(secret);
+    expect(savedJson).not.toContain("Use xz");
+    expect(flow.steps.slice(-2).map((step: { action: { fingerprint: unknown } }) => step.action.fingerprint)).toEqual([null, null]);
+  });
+
+  test("an explicit heal replaces the captured target and any old candidate", async () => {
+    buttons = '<button id="details">Reveal details</button><button id="replacement">New target</button>';
+    await ok("open", url);
+    await ok("click", "#details");
+    const saved = await ok("flow", "save", "heal-button", "--actions");
+    const { flow } = await ok("flow", "show", "heal-button");
+    const step = flow.steps.at(-1);
+    step.action.candidates = [{ by: "role", value: "button", name: "Reveal details" }];
+    fs.writeFileSync(saved.path, JSON.stringify(flow));
+
+    await ok("flow", "heal", "heal-button", "--step", String(step.seq), "--role", "button", "--name", "New target");
+    const repaired = await ok("flow", "run", "heal-button", "--yes");
+    expect(repaired.steps.at(-1).attempts.filter((attempt: { ok: boolean }) => attempt.ok)).toEqual([
+      expect.objectContaining({ argv: ["find", "role", "button", "click", "--name", "New target", "--exact"] }),
+    ]);
+
+    fs.writeFileSync(saved.path, JSON.stringify(flow));
+    await ok("flow", "heal", "heal-button", "--step", String(step.seq), "--selector", "#absent");
+    const missing = await browse("flow", "run", "heal-button", "--yes");
+    expect(missing.status).toBe(1);
+    expect((await ok("get", "text", "#count")).text).toBe("0");
   });
 
   test("a typed password echoed into a button name is excluded from the saved flow", async () => {
