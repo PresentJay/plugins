@@ -6,6 +6,7 @@ import { shownName } from "../snapshot/render.ts";
 import { ROLE_NAMES } from "../snapshot/tree.ts";
 import type { Element, Page } from "../state/page.ts";
 import { record } from "../state/records.ts";
+import * as pierce from "../state/pierce.ts";
 import { monotonic } from "../state/wait.ts";
 import type { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
@@ -422,6 +423,15 @@ async function findWith(ctx: Ctx, argv: string[]): Promise<Result> {
     }
   }
   const [element, role, name] = found;
+  const selector = ctx.options["flow_selector"];
+  if (ctx.options["flow_fingerprint"] === true && typeof selector === "string") {
+    const remote = await page.call("(s) => ardiaBrowse.queryAll(s).slice(0, 2)", [selector], { frame, byValue: false, read: true });
+    let matches = await page.elementsFrom(remote, frame, selector, 2);
+    if (matches.length === 0) matches = await pierce.queryAll(page, frame, selector, 2);
+    if (matches.length > 1 || (matches[0] !== undefined && matches[0].backendId !== element.backendId)) {
+      throw new BrowseError("The recorded CSS selector does not uniquely agree with the button's role and name, so nothing was clicked", null, "ambiguous");
+    }
+  }
   const action = rest[0] ?? "click";
   if (!FIND_ACTIONS.includes(action)) throw new Usage(`Unknown action '${action}' for find. Valid actions: ${FIND_ACTIONS.join(", ")}.`);
   const ref = locator === "role" ? ctx.state.addRef(page, element, role, name) : ctx.state.addRef(page, element);

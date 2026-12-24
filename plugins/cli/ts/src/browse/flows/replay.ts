@@ -1,6 +1,6 @@
 import { redact } from "../../redact.ts";
 import { ConnectionLost, BrowseError, OutcomeUnknown, Usage } from "../daemon-errors.ts";
-import { type Action, candidateArgv, fingerprintArgv, isElementAction, pageArgv, unfilled } from "./actions.ts";
+import { type Action, candidateArgv, fill, fingerprintArgv, isElementAction, pageArgv, unfilled } from "./actions.ts";
 import { type Candidate, selectorOf } from "./locators.ts";
 import { codePoints } from "../../util/codepoints.ts";
 
@@ -45,7 +45,7 @@ export function scrubbed<T>(value: T, secrets: readonly string[]): T {
 }
 
 export interface Driver {
-  run(argv: string[], exactFingerprint?: boolean): Promise<void>;
+  run(argv: string[], exactFingerprint?: boolean, recordedSelector?: string): Promise<void>;
   snapshot(): Promise<string>;
   url(): string;
   count(selector: string): Promise<number>;
@@ -72,9 +72,9 @@ class Fatal extends Error {
   }
 }
 
-async function attempt(driver: Driver, tier: Tier, argv: string[], secrets: readonly string[], tried: Attempt[], exactFingerprint = false): Promise<boolean> {
+async function attempt(driver: Driver, tier: Tier, argv: string[], secrets: readonly string[], tried: Attempt[], exactFingerprint = false, recordedSelector?: string): Promise<boolean> {
   try {
-    await driver.run(argv, exactFingerprint);
+    await driver.run(argv, exactFingerprint, recordedSelector);
     tried.push({ tier, argv: shown(argv, secrets), ok: true });
     return true;
   } catch (error) {
@@ -131,7 +131,12 @@ export async function replayStep(
     }
     if (usesCapturedButton(step)) {
       const argv = fingerprintArgv(action, action.fingerprint, values);
-      return argv !== null && (await attempt(driver, "fingerprint", argv, secrets, tried, true))
+      const command = step.command;
+      const selector = command?.length === 2 && command[0] === "click" ? fill(command[1] as string, values) : undefined;
+      if (selector !== undefined && (selector.includes(REDACTED) || unfilled([selector]).length > 0)) {
+        return outcome(false, null, null, { fatal: "the recorded CSS selector needs a value the flow does not have" });
+      }
+      return argv !== null && (await attempt(driver, "fingerprint", argv, secrets, tried, true, selector))
         ? outcome(true, "fingerprint") : outcome(false, null);
     }
     const ladder = action.candidates.map((candidate) => candidateArgv(action, candidate, values));

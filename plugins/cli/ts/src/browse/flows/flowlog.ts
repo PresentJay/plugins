@@ -435,12 +435,12 @@ async function passwordFreeDocument(page: Page): Promise<boolean> {
   if (document["nodeType"] !== 9) return false;
   const pending = [document];
   for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
-    const tag = node["nodeName"];
+    const tag = String(node["nodeName"]).toUpperCase();
     const attributes = node["attributes"];
     if (tag === "INPUT" && Array.isArray(attributes) && attributes.some((key, index) =>
       index % 2 === 0 && key === "type" && String(attributes[index + 1]).toLowerCase() === "password")) return false;
     const childDocument = node["contentDocument"];
-    if (["IFRAME", "FRAME", "FENCEDFRAME", "PORTAL"].includes(String(tag)) && !childDocument) return false;
+    if (["IFRAME", "FRAME", "FENCEDFRAME", "PORTAL"].includes(tag) && !childDocument) return false;
     if (childDocument) pending.push(record(childDocument));
     const children = Array.isArray(node["children"]) ? node["children"] : [];
     if (typeof node["childNodeCount"] === "number" && node["childNodeCount"] > children.length) return false;

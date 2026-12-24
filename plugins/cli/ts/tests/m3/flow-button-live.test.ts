@@ -32,6 +32,11 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
         <button id="submit">Submit</button>`, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } });
       if (pathname === "/prefilled") return new Response(`<!doctype html><title>Prefilled form</title>
         <input aria-label="PIN" value="${pin}"><button id="use-pin">Use ${pin}</button>`, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/xhtml-password") return new Response(`<html xmlns="http://www.w3.org/1999/xhtml">
+        <body><input type="password" style="display:none" value="${secret}" />
+        <button id="xhtml-submit">Use ${secret}</button></body></html>`, {
+        headers: { "Content-Type": "application/xhtml+xml" },
+      });
       if (pathname === "/native-password") return new Response(`<!doctype html><title>Prefilled password</title>
         <input type="password" value="${secret}" aria-label="Password">
         <input id="short" type="password" aria-label="Short password">
@@ -120,9 +125,12 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
       const attempt = answer.data?.steps?.at(-1)?.attempts?.at(-1);
       return { status, code: attempt?.code ?? null, tier: attempt?.tier, clicks: (await ok("get", "text", "#count")).text };
     };
+    const unchanged = await replay('<button id="details">Reveal details</button>');
     const renamed = await replay('<button id="details-new">Reveal details</button>');
     const ambiguous = await replay('<button id="details">Reveal details</button><button id="copy">Reveal details</button>');
     const missing = await replay('<button id="details" aria-label="A different action">Reveal details</button>');
+    const disagreed = await replay('<button id="details">A different action</button><button id="copy">Reveal details</button>');
+    const cssAmbiguous = await replay('<button id="details">Reveal details</button><button id="details">A different action</button>');
 
     await ok("open", url);
     const before = loadCount;
@@ -134,12 +142,15 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
 
     expect({
       command: click.command, fingerprint: click.action.fingerprint, candidates: click.action.candidates,
-      renamed, ambiguous, missing,
+      unchanged, renamed, ambiguous, missing, disagreed, cssAmbiguous,
     }).toEqual({
       command: ["click", "#details"], fingerprint: { role: "button", name, exact: true }, candidates: [],
+      unchanged: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
       renamed: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
       ambiguous: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
       missing: { status: 1, code: "not_found", tier: "fingerprint", clicks: "0" },
+      disagreed: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
+      cssAmbiguous: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
     });
   });
 
@@ -227,6 +238,15 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
     expect(saved.output + shown.output + fs.readFileSync(saved.answer.data.path, "utf8")).not.toContain(secret);
     expect(shown.answer.data.flow.params).toContainEqual({ name: "password", example: null, source: "secret" });
     expect(shown.answer.data.flow.steps.at(-1).action.fingerprint).toBeNull();
+  });
+
+  test("an XHTML password excludes the button name even when the field is outside the AX tree", async () => {
+    await ok("open", new URL("/xhtml-password", url).href);
+    await ok("click", "#xhtml-submit");
+    const saved = await ok("flow", "save", "xhtml-password", "--actions");
+    const { flow } = await ok("flow", "show", "xhtml-password");
+    expect(flow.steps.at(-1).action.fingerprint).toBeNull();
+    expect(fs.readFileSync(saved.path, "utf8")).not.toContain(secret);
   });
 
   for (const page of ["closed-password", "framed-password"]) {

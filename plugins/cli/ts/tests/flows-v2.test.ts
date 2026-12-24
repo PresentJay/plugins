@@ -13,7 +13,7 @@ import type { State } from "../src/browse/state/state.ts";
 import { begin, buttonClickRecorder, end, logOf } from "../src/browse/flows/flowlog.ts";
 import { BrowseError, OutcomeUnknown } from "../src/browse/daemon-errors.ts";
 import { type Action, actionFromReplay, actionProblem, candidateArgv, candidatesFromSelector, fingerprintArgv } from "../src/browse/flows/actions.ts";
-import { addEpisodes, applyPatch, loadEpisodes, proposals, runValues } from "../src/browse/flows/episodes.ts";
+import { addEpisodes, applyPatch, loadEpisodes, parsePatch, proposals, runValues } from "../src/browse/flows/episodes.ts";
 import { driftReport, fixtureFiles, fixturePage, lostFields, shapeDrift, writeFixture } from "../src/browse/flows/fixture.ts";
 import { buildFlow, load, runLocal, save, validate } from "../src/browse/flows/flows.ts";
 import {
@@ -382,14 +382,24 @@ describe("flow save v2", () => {
     const unchanged = applyPatch(flow, { steps: [{ seq: 1, fingerprint: action.fingerprint, intent: "another intent" }] });
     expect(unchanged.rejected).toMatchObject([{ seq: 1, why: expect.stringContaining("same captured role and name") }]);
     expect(unchanged.flow).toEqual(flow);
+    const spacedName = "  Reveal\u0085  details\t";
+    const spacedLocator = { by: "role" as const, value: "button", name: spacedName };
+    for (const identity of [{ candidates: [spacedLocator] }, { fingerprint: { role: "button", name: spacedName } }]) {
+      const result = applyPatch(flow, parsePatch({ steps: [{ seq: 1, ...identity }] }));
+      expect(result.rejected).toMatchObject([{ seq: 1, why: expect.stringContaining("same captured role and name") }]);
+      expect(result.flow).toEqual(flow);
+    }
     expect(patched({ seq: 1, selector: "#replacement" })).toMatchObject({
       fingerprint: null, candidates: [{ by: "css", value: "#replacement" }],
     });
     expect(patched({ seq: 1, candidates: [{ by: "testid", value: "replacement" }] })).toMatchObject({
       fingerprint: null, candidates: [{ by: "testid", value: "replacement" }],
     });
-    expect(patched({ seq: 1, fingerprint: { role: "button", name: "New target" } })).toMatchObject({
+    expect(patched({ seq: 1, fingerprint: { role: "button", name: " New\u0085 target " } })).toMatchObject({
       fingerprint: { role: "button", name: "New target" }, candidates: [],
+    });
+    expect(patched({ seq: 1, candidates: [{ ...spacedLocator, name: " New\t target " }] })).toMatchObject({
+      fingerprint: null, candidates: [{ ...spacedLocator, name: "New target" }],
     });
   });
 
@@ -409,6 +419,25 @@ describe("flow save v2", () => {
     for (const recorded of [command, ["click", "#manual"]]) {
       expect(await replay(driver, { name: "details", site: "shop.example.com" }, [{ seq: 1, action, command: recorded }], {}))
         .toMatchObject({ ok: true, episodes: [{ kind: "healed", tier: "fingerprint" }] });
+    }
+  });
+
+  test("lowercase DOM tag names still block capture for a password or an uninspected frame", async () => {
+    const state = { current: "t1", pages: new Map() } as unknown as State;
+    let child: Record<string, unknown> = {};
+    const page = {
+      url: "https://shop.example.com/", mainFrame: "f", loader: () => "l",
+      send: async () => ({ root: { nodeType: 9, children: [child] } }),
+    } as unknown as Page;
+    state.pages.set("t1", page);
+    const ctx = new Ctx(state, {}, "/", {}, null);
+    await begin(ctx, "click", ["#details"]);
+    const recorder = buttonClickRecorder(state, page, new Element("f", "node", 1, "#details"));
+    child = { nodeName: "button" };
+    expect(await recorder?.eligible()).toBe(true);
+    for (const blocked of [{ nodeName: "input", attributes: ["type", "password"] }, { nodeName: "iframe" }]) {
+      child = blocked;
+      expect(await recorder?.eligible()).toBe(false);
     }
   });
 

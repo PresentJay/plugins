@@ -1,6 +1,7 @@
 import { dumps, type Value } from "../../json.ts";
 import { codeOf } from "../../paths.ts";
 import { renameAt } from "../../libc.ts";
+import { joinedWords } from "../../util/space.ts";
 import { plainParams } from "../cdp/params.ts";
 import { BrowseError, Usage } from "../daemon-errors.ts";
 import { pyValue } from "../daemon/render.ts";
@@ -188,22 +189,26 @@ export function applyPatch(flow: Json, patch: Patch, episodes: readonly Episode[
     const good: Candidate[] = [];
     let refused = false;
     for (const candidate of offered) {
-      const problem = candidateProblem(candidate, values);
+      const normalized = candidate.by === "role" && typeof candidate.name === "string"
+        ? { ...candidate, name: joinedWords(candidate.name) } : candidate;
+      const problem = candidateProblem(candidate, values) ?? (normalized === candidate ? null : candidateProblem(normalized, values));
       if (problem) {
         rejected.push({ seq: item.seq, what: `${candidate.by} ${JSON.stringify(candidate.value)}`, why: problem });
         refused = true;
-      } else good.push(candidate);
+      } else good.push(normalized);
     }
     let fingerprint: Fingerprint | null | undefined;
     if (item.fingerprint !== undefined) {
       if (item.fingerprint === null) fingerprint = null;
       else {
-        const role: Candidate = { by: "role", value: String(item.fingerprint.role ?? ""), name: String(item.fingerprint.name ?? "") };
-        const problem = candidateProblem(role, values);
+        const rawName = String(item.fingerprint.name ?? "");
+        const role: Candidate = { by: "role", value: String(item.fingerprint.role ?? ""), name: rawName };
+        const name = joinedWords(rawName);
+        const problem = candidateProblem(role, values) ?? candidateProblem({ ...role, name }, values);
         if (problem) {
           rejected.push({ seq: item.seq, what: `fingerprint ${role.value} "${role.name}"`, why: problem });
           refused = true;
-        } else fingerprint = { role: role.value, name: role.name as string };
+        } else fingerprint = { role: role.value, name };
       }
     }
     let intent: string | undefined;
@@ -216,10 +221,11 @@ export function applyPatch(flow: Json, patch: Patch, episodes: readonly Episode[
     }
     if (refused) continue;
     const captured = action.fingerprint?.exact === true ? action.fingerprint : null;
+    const capturedName = captured === null ? null : joinedWords(captured.name);
     const replacements = captured === null ? good : good.filter((candidate) =>
-      candidate.by !== "role" || candidate.value !== captured.role || candidate.name !== captured.name);
+      candidate.by !== "role" || candidate.value !== captured.role || candidate.name !== capturedName);
     // An older episode can propose a loose candidate for this same exact identity.
-    if (captured !== null && fingerprint?.role === captured.role && fingerprint.name === captured.name) fingerprint = undefined;
+    if (captured !== null && fingerprint?.role === captured.role && fingerprint.name === capturedName) fingerprint = undefined;
     const retargeting = captured !== null && (replacements.length > 0 || fingerprint !== undefined);
     if (retargeting && fingerprint === undefined) fingerprint = null;
     if (captured !== null && !retargeting && (intent === undefined || offered.length > 0 || item.fingerprint !== undefined)) {
