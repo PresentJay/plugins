@@ -1503,7 +1503,8 @@ plain rule, and what a rule can't fix is kept as structured data for whoever fix
   replay may change something: always `true` for now, since nothing proves a click is read-only). Without
   `--actions` a save is exactly the version 1 file above.
   A plain CSS click on a uniquely named button in the main frame can keep an exact role and name when the
-  before snapshot leaves its name unmasked. The recorded command keeps the CSS selector for reference.
+  before snapshot leaves its name unmasked. A password field or an incomplete frame or shadow-root check
+  leaves the click with its CSS locator. The recorded command keeps the CSS selector for reference.
   Replay stops when the exact name is missing or shared by several buttons. To choose a different target,
   pass an explicit locator to `flow heal`. Older CLI versions read these files with their own matching rules.
 - **Checks.** Loading a version 2 file also refuses an action of an unknown type or with other fields, a candidate

@@ -37,6 +37,16 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
         <input id="short" type="password" aria-label="Short password">
         <button id="native-long">Use ${secret}</button><button id="native-short">Use xz</button>
         <script>document.querySelector('#short').value = 'xz'</script>`, { headers: { "Content-Type": "text/html" } });
+      if (pathname === "/closed-password" || pathname === "/framed-password") {
+        const container = pathname === "/closed-password" ? `<div id="host"></div><script>
+          document.querySelector('#host').attachShadow({mode:'closed'}).innerHTML =
+            '<input type="password" style="display:none" value="${secret}">';
+        </script>` : '<iframe src="/password-field"></iframe>';
+        return new Response(`<!doctype html>${container}<button id="echo">Use ${secret}</button>`,
+          { headers: { "Content-Type": "text/html" } });
+      }
+      if (pathname === "/password-field") return new Response(`<!doctype html>
+        <input type="password" style="display:none" value="${secret}">`, { headers: { "Content-Type": "text/html" } });
       if (pathname === "/framed") return new Response(`<!doctype html><title>Frames</title>
         <button id="outside" onclick="document.querySelector('#main-count').textContent++">${name}</button>
         <output id="main-count">0</output><iframe id="child" src="/child"></iframe>`, { headers: { "Content-Type": "text/html" } });
@@ -188,6 +198,11 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
     step.action.candidates = [{ by: "role", value: "button", name: "Reveal details" }];
     fs.writeFileSync(saved.path, JSON.stringify(flow));
 
+    const unchanged = await browse("flow", "heal", "heal-button", "--step", String(step.seq), "--role", "button", "--name", name);
+    expect(unchanged.status).toBe(1);
+    expect(unchanged.answer).toMatchObject({ data: { rejected: [{ seq: step.seq, why: expect.stringContaining("same captured role and name") }] } });
+    expect(JSON.parse(fs.readFileSync(saved.path, "utf8"))).toEqual(flow);
+
     await ok("flow", "heal", "heal-button", "--step", String(step.seq), "--role", "button", "--name", "New target");
     const repaired = await ok("flow", "run", "heal-button", "--yes");
     expect(repaired.steps.at(-1).attempts.filter((attempt: { ok: boolean }) => attempt.ok)).toEqual([
@@ -213,4 +228,15 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
     expect(shown.answer.data.flow.params).toContainEqual({ name: "password", example: null, source: "secret" });
     expect(shown.answer.data.flow.steps.at(-1).action.fingerprint).toBeNull();
   });
+
+  for (const page of ["closed-password", "framed-password"]) {
+    test(`a password on ${page} is excluded from the main-frame button fingerprint`, async () => {
+      await ok("open", new URL(page, url).href);
+      await ok("click", "#echo");
+      const saved = await ok("flow", "save", page, "--actions");
+      const { flow } = await ok("flow", "show", page);
+      expect(flow.steps.at(-1).action.fingerprint).toBeNull();
+      expect(fs.readFileSync(saved.path, "utf8").includes(secret)).toBe(false);
+    });
+  }
 });

@@ -9,17 +9,18 @@ import { hooks } from "../commands/index.ts";
 import { type Flags, leadingSelector, parse, SELECTOR_ALIAS, withSelector } from "../commands/parse.ts";
 import { BrowseError, ConnectionLost, Usage } from "../daemon-errors.ts";
 import * as flowurl from "../flowurl.ts";
-import { FLOWLOG_FIELD, FLOWLOG_PASSWORD_ECHO } from "../js/index.ts";
-import { walk } from "../snapshot/tree.ts";
+import { FLOWLOG_FIELD } from "../js/index.ts";
+import { OBSCURED } from "../snapshot/mask.ts";
+import { axValue, walk } from "../snapshot/tree.ts";
 import type { Element, Page } from "../state/page.ts";
 import { candidatesFromSelector } from "./actions.ts";
 import { type Fingerprint, fingerprintOf } from "./locators.ts";
-import { isSensitiveHeader } from "../state/records.ts";
+import { isSensitiveHeader, record } from "../state/records.ts";
 import { parseRef } from "../state/refs.ts";
 import type { State } from "../state/state.ts";
 import { own } from "../engine/command.ts";
 import { codePoints } from "../../util/codepoints.ts";
-import { joinedWords, SPACE_CLASS } from "../../util/space.ts";
+import { joinedWords } from "../../util/space.ts";
 import { hostnameOf, urlsplit } from "../../util/url.ts";
 
 export const STEP_LIMIT = 200;
@@ -428,26 +429,54 @@ export async function begin(ctx: Ctx, name: string, argv: string[]): Promise<Ste
   return step;
 }
 
+async function passwordFreeDocument(page: Page): Promise<boolean> {
+  const { root } = await page.send("DOM.getDocument", { depth: -1, pierce: true });
+  const document = record(root);
+  if (document["nodeType"] !== 9) return false;
+  const pending = [document];
+  for (let node = pending.pop(); node !== undefined; node = pending.pop()) {
+    const tag = node["nodeName"];
+    const attributes = node["attributes"];
+    if (tag === "INPUT" && Array.isArray(attributes) && attributes.some((key, index) =>
+      index % 2 === 0 && key === "type" && String(attributes[index + 1]).toLowerCase() === "password")) return false;
+    const childDocument = node["contentDocument"];
+    if (["IFRAME", "FRAME", "FENCEDFRAME", "PORTAL"].includes(String(tag)) && !childDocument) return false;
+    if (childDocument) pending.push(record(childDocument));
+    const children = Array.isArray(node["children"]) ? node["children"] : [];
+    if (typeof node["childNodeCount"] === "number" && node["childNodeCount"] > children.length) return false;
+    if (Array.isArray(node["shadowRoots"])) pending.push(...node["shadowRoots"].map(record));
+    pending.push(...children.map(record));
+  }
+  return true;
+}
+
 export function buttonClickRecorder(state: State, page: Page, element: Element): OnBeforeAxTree | undefined {
   const step = SINKS.get(state);
   const argv = step?.replay;
   if (!step || argv?.length !== 2 || argv[0] !== "click" || candidatesFromSelector(argv[1] as string)[0]?.by !== "css") return;
   if (element.frame !== page.mainFrame) return;
-  return async (frame, nodes, maskedNodes) => {
-    if (frame !== element.frame || frame !== page.mainFrame) return;
-    const [buttons] = roleCandidates(nodes, "button", null, false);
-    const picked = buttons.find(([node]) => node["backendDOMNodeId"] === element.backendId);
-    if (!picked) return;
-    const name = picked[1];
-    const identity = fingerprintOf({ role: "button", name });
-    if (identity?.name !== name || name.includes("{{") || redact(name) !== name) return;
-    const masked = [...walk(maskedNodes)].find((node) => node.frame === frame && node.backend === element.backendId && node.role === "button");
-    if (!masked || joinedWords(masked.name) !== name || buttons.filter(([, other]) => other === name).length !== 1) return;
-    // Chromium can obscure a native password in AX while exposing it in a nearby name.
-    const loader = page.loader(frame);
-    const echoesPassword = await within(PROBE_BUDGET,
-      () => page.call(FLOWLOG_PASSWORD_ECHO, [name, SPACE_CLASS], { frame, read: true }));
-    if (echoesPassword === false && page.loader(frame) === loader) step.buttonFingerprint = { ...identity, exact: true };
+  const frame = element.frame;
+  const loader = page.loader(frame);
+  return {
+    // A password may disappear before the second probe, so check both sides of the AX read.
+    eligible: async () => (await within(PROBE_BUDGET, () => passwordFreeDocument(page))) === true
+      && frame === page.mainFrame && page.loader(frame) === loader,
+    capture(trees, maskedNodes) {
+      if (trees.some(([, nodes]) => nodes.some((node) =>
+        axValue(node["role"]) === "textbox" && OBSCURED.test(axValue(node["value"]))))) return;
+      const main = trees.find(([id]) => id === frame);
+      if (!main) return;
+      const [buttons] = roleCandidates(main[1], "button", null, false);
+      const picked = buttons.find(([node]) => node["backendDOMNodeId"] === element.backendId);
+      if (!picked) return;
+      const name = picked[1];
+      const identity = fingerprintOf({ role: "button", name });
+      if (identity?.name !== name || name.includes("{{") || redact(name) !== name) return;
+      const masked = [...walk(maskedNodes)].find((node) => node.frame === frame && node.backend === element.backendId && node.role === "button");
+      if (masked && joinedWords(masked.name) === name && buttons.filter(([, other]) => other === name).length === 1) {
+        step.buttonFingerprint = { ...identity, exact: true };
+      }
+    },
   };
 }
 

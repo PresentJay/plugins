@@ -12,7 +12,6 @@ import { Element, type Page } from "../src/browse/state/page.ts";
 import type { State } from "../src/browse/state/state.ts";
 import { begin, buttonClickRecorder, end, logOf } from "../src/browse/flows/flowlog.ts";
 import { BrowseError, OutcomeUnknown } from "../src/browse/daemon-errors.ts";
-import { FLOWLOG_PASSWORD_ECHO } from "../src/browse/js/index.ts";
 import { type Action, actionFromReplay, actionProblem, candidateArgv, candidatesFromSelector, fingerprintArgv } from "../src/browse/flows/actions.ts";
 import { addEpisodes, applyPatch, loadEpisodes, proposals, runValues } from "../src/browse/flows/episodes.ts";
 import { driftReport, fixtureFiles, fixturePage, lostFields, shapeDrift, writeFixture } from "../src/browse/flows/fixture.ts";
@@ -310,10 +309,9 @@ describe("flow save v2", () => {
     const state = { current: "t1", pages: new Map() } as unknown as State;
     const page = {
       url, state, mainFrame: "f", sessionFor: () => "s", loader: () => "l",
-      send: async () => ({ nodes }),
+      send: async (method: string) => method === "DOM.getDocument" ? { root: { nodeType: 9, children: [] } } : { nodes },
       resolveBackend: async (id: number) => new Element("f", "node", id, ""),
-      call: (fn: string) => {
-        if (fn === FLOWLOG_PASSWORD_ECHO) return false;
+      call: () => {
         throw new Error("An exact fingerprint must not look for matching visible text");
       },
     } as unknown as Page;
@@ -322,7 +320,8 @@ describe("flow save v2", () => {
     const record = async () => {
       const step = await begin(ctx, "click", ["#details"]);
       const masked = nodes.map(({ backendDOMNodeId, name }) => new Node("button", name.value, "", new Map(), backendDOMNodeId, [], null, null, null, "f"));
-      await buttonClickRecorder(state, page, new Element("f", "node", 1, "#details"))?.("f", nodes, masked);
+      const recorder = buttonClickRecorder(state, page, new Element("f", "node", 1, "#details"));
+      if (await recorder?.eligible()) recorder?.capture([["f", nodes]], masked);
       await end(ctx, step, null);
     };
     await record();
@@ -355,6 +354,10 @@ describe("flow save v2", () => {
     nodes = [button(1, "Reveal\uFEFFdetails"), button(2, "Reveal details")];
     await record();
     expect(logOf(state).steps.at(-1)?.buttonFingerprint).toBeUndefined();
+    const obscuredField = { ...button(3, "Password"), role: { value: "textbox" }, value: { value: "••" } };
+    nodes = [button(1, "Reveal details"), obscuredField];
+    await record();
+    expect(logOf(state).steps.at(-1)?.buttonFingerprint).toBeUndefined();
 
     const olderEpisode: Episode = {
       kind: "healed", at: "", flow: "details", site: "shop.example.com", seq: 1, type: "click", intent: action.intent,
@@ -376,6 +379,9 @@ describe("flow save v2", () => {
       validate(applyPatch(flow, { steps: [change] }, [olderEpisode]).flow)["steps"][0].action;
     expect(patched({ seq: 1, intent: "show details" })).toMatchObject({ fingerprint: action.fingerprint, candidates: [oldRole] });
     expect(patched({ seq: 1, candidates: [oldRole!] })).toMatchObject({ fingerprint: action.fingerprint });
+    const unchanged = applyPatch(flow, { steps: [{ seq: 1, fingerprint: action.fingerprint, intent: "another intent" }] });
+    expect(unchanged.rejected).toMatchObject([{ seq: 1, why: expect.stringContaining("same captured role and name") }]);
+    expect(unchanged.flow).toEqual(flow);
     expect(patched({ seq: 1, selector: "#replacement" })).toMatchObject({
       fingerprint: null, candidates: [{ by: "css", value: "#replacement" }],
     });

@@ -1,11 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { Cancelled, untilCancelled, withSignal } from "../../src/browse/cdp/cancel.ts";
 import { PREPARE_ACTION } from "../../src/browse/act/pointer.ts";
 import { FIELD_FACTS } from "../../src/browse/act/fields.ts";
 import { fieldTarget } from "../../src/browse/commands/batch.ts";
 import { dispatch } from "../../src/browse/commands/all.ts";
 import { Ctx } from "../../src/browse/commands/ctx.ts";
 import { BrowseError, ConnectionLost } from "../../src/browse/daemon-errors.ts";
-import { FLOWLOG_PASSWORD_ECHO } from "../../src/browse/js/index.ts";
 import { renderPlain } from "../../src/browse/daemon/render.ts";
 import { observe } from "../../src/browse/changes/observe.ts";
 import { logOf } from "../../src/browse/flows/flowlog.ts";
@@ -34,6 +34,7 @@ class FormBrowser {
     await new Promise((resolve) => setImmediate(resolve));
     if (method === "Target.attachToTarget") return { sessionId: "S1" };
     if (method === "Page.getFrameTree") return { frameTree: { frame: { id: "F", url: "https://form.example/", loaderId: "L1", securityOrigin: "https://form.example" } } };
+    if (method === "DOM.getDocument") return { root: { nodeType: 9, children: [] } };
     if (method === "Page.createIsolatedWorld") return { executionContextId: 7 };
     if (method === "Runtime.evaluate" && params?.["expression"] === "globalThis") return { result: { type: "object", objectId: "WORLD" } };
     if (method === "Runtime.callFunctionOn") return { result: this.call(String(params?.["functionDeclaration"]), (params?.["arguments"] as { value?: unknown; objectId?: string }[]) ?? []) };
@@ -88,7 +89,6 @@ class FormBrowser {
       return FIELDS[selector] ? { type: "object", subtype: "node", objectId: selector } : { type: "object", subtype: "null" };
     }
     if (source === CLICKABLES) return { value: { known: [], hints: [], fresh: 0, title: "Form" } };
-    if (source === FLOWLOG_PASSWORD_ECHO) return { value: false };
     if (source === FIELD_FACTS) {
       if (target === "#boom") return { value: { tag: "div", editable: false, disabled: false, kind: null, shown: true } };
       return { value: { tag: "input", type: "text", editable: true, disabled: false, value: "", kind: null, shown: true, connected: true } };
@@ -174,6 +174,54 @@ describe("a batch looks at the page once around a run of independent field lines
     const { results } = await batch(state, ["click #go", "click #go"]);
     expect(results.map((line) => line.success)).toEqual([true, true]);
     expect(browser.counts.mousedown).toBe(2);
+    expect(logOf(state).steps.at(-1)?.buttonFingerprint).toBeUndefined();
+  });
+
+  test("a stalled optional AX read expires before the batch command", async () => {
+    const { state, browser } = setup();
+    const send = browser.send.bind(browser);
+    browser.send = async (method, params) => {
+      if (method === "Accessibility.getFullAXTree" && browser.count(method) === 2) {
+        browser.sent.push(method);
+        return untilCancelled(new Promise(() => {}));
+      }
+      return send(method, params);
+    };
+    const { results } = await withSignal(AbortSignal.timeout(2500), () => batch(state, ["click #go", "click #go"]));
+    expect(results.map((line) => line.success)).toEqual([true, true]);
+    expect(browser.counts.mousedown).toBe(2);
+    expect(logOf(state).steps.at(-1)?.buttonFingerprint).toBeUndefined();
+  });
+
+  test("outer cancellation stops a click waiting for optional AX data", async () => {
+    const { state, browser } = setup();
+    const parent = new AbortController();
+    const send = browser.send.bind(browser);
+    browser.send = async (method, params) => {
+      if (method === "Accessibility.getFullAXTree" && browser.count(method) === 2) {
+        parent.abort();
+        return untilCancelled(new Promise(() => {}));
+      }
+      return send(method, params);
+    };
+    await expect(withSignal(parent.signal, () => batch(state, ["click #go", "click #go"]))).rejects.toBeInstanceOf(Cancelled);
+    expect(browser.counts.mousedown).toBe(1);
+  });
+
+  test("a password field removed around the AX sample still prevents capture", async () => {
+    const { state, browser } = setup();
+    const send = browser.send.bind(browser);
+    let passwordPresent = true;
+    browser.send = async (method, params) => {
+      const answer = await send(method, params);
+      if (method === "Accessibility.getFullAXTree") passwordPresent = false;
+      if (method === "DOM.getDocument" && passwordPresent) {
+        return { root: { nodeType: 9, children: [{ nodeName: "INPUT", attributes: ["type", "password"] }] } };
+      }
+      return answer;
+    };
+    const { results } = await batch(state, ["click #go"]);
+    expect(results[0]?.success).toBe(true);
     expect(logOf(state).steps.at(-1)?.buttonFingerprint).toBeUndefined();
   });
 

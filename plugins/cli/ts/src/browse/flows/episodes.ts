@@ -222,7 +222,10 @@ export function applyPatch(flow: Json, patch: Patch, episodes: readonly Episode[
     if (captured !== null && fingerprint?.role === captured.role && fingerprint.name === captured.name) fingerprint = undefined;
     const retargeting = captured !== null && (replacements.length > 0 || fingerprint !== undefined);
     if (retargeting && fingerprint === undefined) fingerprint = null;
-    if (captured !== null && !retargeting && intent === undefined) continue;
+    if (captured !== null && !retargeting && (intent === undefined || offered.length > 0 || item.fingerprint !== undefined)) {
+      rejected.push({ seq: item.seq, what: "the locator", why: "it uses the same captured role and name; choose a different locator" });
+      continue;
+    }
     let promoted = action.candidates;
     if (retargeting) promoted = replacements.slice(0, MAX_CANDIDATES);
     else if (captured === null) {

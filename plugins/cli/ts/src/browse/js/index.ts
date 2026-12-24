@@ -29,7 +29,6 @@ import COMMANDS_FETCH_BYTES from "./commands.fetch-bytes.js.txt" with { type: "t
 import COMMANDS_READ_SCOPED from "./commands.read-scoped.js.txt" with { type: "text" };
 import FIELDS_SET_VALUE from "./fields.set-value.js.txt" with { type: "text" };
 import FLOWLOG_FIELD from "./flowlog.field.js.txt" with { type: "text" };
-import FLOWLOG_PASSWORD_ECHO from "./flowlog.password-echo.js.txt" with { type: "text" };
 import FLOWRUN_FETCH from "./flowrun.fetch.js.txt" with { type: "text" };
 import PAGE_FOCUS_INSIDE from "./page.focus-inside.js.txt" with { type: "text" };
 import PAGEDATA_SCRIPTS from "./pagedata.scripts.js.txt" with { type: "text" };
@@ -79,7 +78,6 @@ export {
   COMMANDS_READ_SCOPED,
   FIELDS_SET_VALUE,
   FLOWLOG_FIELD,
-  FLOWLOG_PASSWORD_ECHO,
   FLOWRUN_FETCH,
   PAGE_FOCUS_INSIDE,
   PAGEDATA_SCRIPTS,
