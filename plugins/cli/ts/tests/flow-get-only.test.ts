@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Ctx } from "../src/browse/commands/ctx.ts";
+import { OutcomeUnknown } from "../src/browse/daemon-errors.ts";
 import { type Step } from "../src/browse/flows/flowlog.ts";
 import { buildFlow, cmdFlow, save, siteOf, validate } from "../src/browse/flows/flows.ts";
 import type { State } from "../src/browse/state/state.ts";
@@ -14,6 +15,7 @@ afterAll(() => fs.rmSync(root, { recursive: true, force: true }));
 test("a scheduled GET-only call keeps request results but refuses action replay before connecting", async () => {
   const hits: string[] = [];
   let unavailable = false;
+  let interrupted = false;
   let connections = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1", port: 0,
@@ -39,6 +41,7 @@ test("a scheduled GET-only call keeps request results but refuses action replay 
       targetId: "reader", url, mainFrame: "frame", dialog: null, sessionId: "session",
       async call(_fn: string, [target]: [string]) {
         const response = await fetch(target, { redirect: "manual" });
+        if (interrupted) throw new OutcomeUnknown("GET", "the page navigated");
         return { status: response.status, text: await response.text(), mime: response.headers.get("content-type") };
       },
     };
@@ -57,8 +60,17 @@ test("a scheduled GET-only call keeps request results but refuses action replay 
     expect((await run("lookup")).data).toMatchObject({ result: { items: [{ value: "Gamma" }] } });
     expect((await run("old-lookup")).data).toMatchObject({ result: { items: [{ value: "Gamma" }] } });
     unavailable = true;
-    await expect(run("lookup")).rejects.toMatchObject({ code: "http_error", data: { httpStatus: 503 } });
-    expect(hits).toEqual(["GET", "GET", "GET"]);
+    await expect(run("lookup")).rejects.toMatchObject({
+      code: "http_error", data: { httpStatus: 503 }, message: expect.stringContaining("Retry only an eligible saved GET with --get-only"),
+    });
+    const unguarded = () => cmdFlow(ctx, ["run", "lookup", "--site", site]);
+    await expect(unguarded()).rejects.toMatchObject({ code: "http_error", message: expect.stringContaining("Drive the page yourself") });
+    interrupted = true;
+    await expect(run("lookup")).rejects.toMatchObject({
+      code: "fetch_interrupted", message: expect.stringContaining("Check whether it reached the site before retrying"),
+    });
+    await expect(unguarded()).rejects.toMatchObject({ code: "fetch_interrupted", message: expect.stringContaining("Drive the page yourself") });
+    expect(hits).toEqual(["GET", "GET", "GET", "GET", "GET", "GET"]);
   } finally {
     server.stop(true);
   }
