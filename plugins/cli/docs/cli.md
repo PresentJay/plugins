@@ -1467,7 +1467,9 @@ can't be saved (`flow_not_get`), and GraphQL over GET works only when its URL va
   lands off the flow's origins (a sign-in page) is `redirected`. No body is ever sent and cookies stay in Ardia.
   There is no direct-HTTP tier (it would need the cookies through `Network.getCookies`, which the token policy
   refuses) and no command replay.
-- **Outcomes.** One answer, checked once; every failure says to drive the page instead: a redirect is `redirected`
+- **Outcomes.** One answer is checked once. With `--get-only`, report a failure and stop. Retry only with
+  `--get-only` when appropriate, and after `fetch_interrupted` first check whether the request reached the site.
+  Other runs can suggest using the page. A redirect is `redirected`
   (a flow never follows one), a 401 or 403 `auth_expired` (or `credential_not_sendable` for a request recorded with
   a stripped credential header), 429 `rate_limited` (`data.retryAfter`), a bot-check page `blocked`, another status
   `http_error`, a network or CORS failure `fetch_failed`, a page that navigated or closed while the GET was in flight
