@@ -172,6 +172,17 @@ describe("tabs.diagnostics CLI integration", () => {
 });
 
 describe("tabs.input CLI integration", () => {
+  test("a guarded click on a hidden page stops before preparing the target", async () => {
+    const { page, cdpCalls } = makeFakePage(null, { hidden: true });
+    const element = new Element("F1", "button", 42, "#details");
+    const preparations: string[] = [];
+    page.call = (async (fn: string) => { preparations.push(fn); }) as Page["call"];
+    await expect(click(page, element, false, 1, "left", { verify: async () => {} }))
+      .rejects.toMatchObject({ code: "tab_hidden" });
+    expect(preparations).toEqual([]);
+    expect(cdpCalls).toEqual([]);
+  });
+
   test("a guarded click refuses a point covered during verification even with native input available", async () => {
     const sock = await startControlSocket((method) => {
       if (method === "methods") return { result: [{ name: "tabs.input" }] };

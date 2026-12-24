@@ -648,7 +648,7 @@ export async function outsideItsFrame(page: Page, element: Element, x: number, y
   return { where, at: { frame, backend } };
 }
 
-export async function targetPoint(page: Page, element: Element, humanize: boolean, checkCover = true, waitForEnabled = false, position: Position | null = null): Promise<Point> {
+export async function targetPoint(page: Page, element: Element, humanize: boolean, checkCover = true, waitForEnabled = false, position: Position | null = null, dismissOverlays = true): Promise<Point> {
   let fx = position === null && humanize ? 0.5 + rng().uniform(-0.2, 0.2) : 0.5;
   let fy = position === null && humanize ? 0.5 + rng().uniform(-0.2, 0.2) : 0.5;
   const humanScroll = position === null && humanize && element.frame === page.mainFrame;
@@ -715,7 +715,7 @@ export async function targetPoint(page: Page, element: Element, humanize: boolea
     }
     if (!cover) break;
     const [hx, hy] = [facts.x ?? 0, facts.y ?? 0];
-    if (!tried.has(`consent ${cover}`) && !cover.startsWith("nothing")) {
+    if (dismissOverlays && !tried.has(`consent ${cover}`) && !cover.startsWith("nothing")) {
       tried.add(`consent ${cover}`);
       if (await dismissedConsent(page, element, hx, hy)) continue;
       if (CONSENT_NAMES.test(cover) && !tried.has("consent again")) {
@@ -724,7 +724,7 @@ export async function targetPoint(page: Page, element: Element, humanize: boolea
         if (await dismissedConsent(page, element, hx, hy)) continue;
       }
     }
-    if (MENU_NAMES.test(cover) && !tried.has("escape")) {
+    if (dismissOverlays && MENU_NAMES.test(cover) && !tried.has("escape")) {
       tried.add("escape");
       if (await closedMenu(page, cover)) continue;
     }
@@ -1076,9 +1076,11 @@ ${ACTIONS_DOM_CLICK_CHECKS}  if (mode !== "click") ${domClickFocus}
 export async function domClick(page: Page, element: Element, error: BrowseError, verify?: () => Promise<void>): Promise<void> {
   const dispatch = async () => {
     if (!verify) return page.call(ACTIONS_DOM_CLICK, [element], { frame: element.frame });
+    await page.requireVisible();
     await verify();
     const prepared = await page.call(ACTIONS_DOM_CLICK_PHASE, [element, "focus"], { frame: element.frame });
     if (prepared !== true) return prepared;
+    await page.requireVisible();
     await verify();
     return page.call(ACTIONS_DOM_CLICK_PHASE, [element, "click"], { frame: element.frame });
   };
@@ -1120,6 +1122,7 @@ export async function click(
 ): Promise<void> {
   const pointerOnly = typeof beforePress === "function";
   const verify = pointerOnly ? undefined : beforePress?.verify;
+  if (verify) await page.requireVisible();
   if (position !== null) flag("click_with_position", true);
   let x: number;
   let y: number;
@@ -1127,7 +1130,7 @@ export async function click(
   try {
     const loader = page.loader(element.frame);
     let facts: Record<string, unknown>;
-    [x, y, facts] = await targetPoint(page, element, humanize, true, true, position);
+    [x, y, facts] = await targetPoint(page, element, humanize, true, true, position, verify === undefined);
     primed = page.loader(element.frame) === loader ? ((facts["counts"] as Counts | null | undefined) ?? null) : null;
   } catch (error) {
     if (!(error instanceof BrowseError)) throw error;

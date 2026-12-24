@@ -307,8 +307,12 @@ export async function replayFlow(ctx: Ctx, root: string, flow: Json, values: Rec
     mark(root, flow, false);
     flag("flow_step_failed", true);
     const last = report.outcomes.at(-1);
+    const fingerprint = last?.attempts[0]?.tier === "fingerprint";
+    const why = last?.fatal ?? (fingerprint
+      ? last.attempts[0]?.code === "covered" ? "its recorded button is covered" : "its recorded button could not be clicked"
+      : "its selectors, an Escape retry and its role and name all missed");
     throw new BrowseError(
-      `${flow["name"]} stopped at step ${last?.seq} (${last?.intent}): ${last?.fatal ?? "its selectors, an Escape retry and its role and name all missed"}. ` +
+      `${flow["name"]} stopped at step ${last?.seq} (${last?.intent}): ${why}. ` +
         `The page as it was is kept: \`ardia browse flow heal ${flow["name"]}\` shows it and how to fix the step\n${lines.join("\n")}`,
       { ...data, episode: report.episodes.at(-1) ?? null },
       "flow_step_failed",

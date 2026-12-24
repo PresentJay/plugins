@@ -1,7 +1,6 @@
 import { attach, observe } from "../changes/observe.ts";
 import { checkedResult, consentNote, filledResult, selectIn, typedResult } from "../commands/act.ts";
 import { markSensitiveError } from "./readback.ts";
-import { BrowseError } from "../daemon-errors.ts";
 import type { Ctx } from "../commands/ctx.ts";
 import { Result } from "../daemon/render.ts";
 import { inputOf } from "../input/input.ts";
@@ -9,23 +8,12 @@ import type { Element, Page } from "../state/page.ts";
 import { isSecret } from "../state/secrets.ts";
 import { expectInput } from "./common.ts";
 import { fill, setChecked, typeText } from "./fields.ts";
-import { click, closedMenu, hover } from "./pointer.ts";
+import { click, hover } from "./pointer.ts";
 
 export async function findAct(ctx: Ctx, page: Page, element: Element, ref: string, action: string, rest: string[], humanize: boolean, verify?: () => Promise<void>): Promise<Result> {
   const label = `@${ref}`;
   if (action === "click") {
-    const press = () => click(page, element, humanize, 1, "left", verify ? { verify } : null);
-    const [, report] = await observe(ctx, page, async () => {
-      try {
-        await press();
-      } catch (error) {
-        if (!verify || !(error instanceof BrowseError) || error.code !== "covered") throw error;
-        await verify();
-        if (!(await closedMenu(page, String(error.data?.["coveredBy"] ?? "an overlay")))) throw error;
-        await verify();
-        await press();
-      }
-    });
+    const [, report] = await observe(ctx, page, () => click(page, element, humanize, 1, "left", verify ? { verify } : null));
     return consentNote(ctx, attach(new Result({ clicked: label }), report));
   }
   if (action === "dblclick") {

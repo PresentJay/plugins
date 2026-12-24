@@ -141,8 +141,8 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
     const offscreen = await replay(clipped());
     const renamedOnFocus = await replay(clipped(`onfocus="this.setAttribute('aria-label', 'Other action')"`));
     const overlay = '<div id="cover" style="position:fixed;inset:0;z-index:5">Temporary overlay</div>';
-    const afterEscape = await replay('<button id="details">Reveal details</button>' + overlay);
-    const changedOnEscape = await replay('<button id="details">Reveal details</button><button id="copy">Another action</button>' + overlay +
+    const blockedByOverlay = await replay('<button id="details">Reveal details</button>' + overlay);
+    const blockedWithEscapeHandler = await replay('<button id="details">Reveal details</button><button id="copy">Another action</button>' + overlay +
       `<script>document.addEventListener("keydown", event => {
         if (event.key !== "Escape") return;
         document.querySelector("#details").remove();
@@ -165,7 +165,7 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
 
     expect({
       command: click.command, recorded: click.action.recorded_selector, fingerprint: click.action.fingerprint, candidates: click.action.candidates,
-      unchanged, lateName, moved, offscreen, renamedOnFocus, afterEscape, changedOnEscape, otherSameName, renamed, ambiguous, missing, disagreed, cssAmbiguous,
+      unchanged, lateName, moved, offscreen, renamedOnFocus, blockedByOverlay, blockedWithEscapeHandler, otherSameName, renamed, ambiguous, missing, disagreed, cssAmbiguous,
     }).toEqual({
       command: ["click", "#details"], recorded: "#details", fingerprint: { role: "button", name, exact: true }, candidates: [],
       unchanged: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
@@ -173,8 +173,8 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
       moved: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
       offscreen: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
       renamedOnFocus: { status: 1, code: "not_found", tier: "fingerprint", clicks: "0" },
-      afterEscape: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
-      changedOnEscape: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
+      blockedByOverlay: { status: 1, code: "covered", tier: "fingerprint", clicks: "0" },
+      blockedWithEscapeHandler: { status: 1, code: "covered", tier: "fingerprint", clicks: "0" },
       otherSameName: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
       renamed: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
       ambiguous: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
@@ -182,6 +182,37 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
       disagreed: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
       cssAmbiguous: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
     });
+  });
+
+  test("exact replay leaves a consent overlay alone when the recorded button is covered", async () => {
+    buttons = '<button id="details">Reveal details</button>';
+    await ok("open", url);
+    await ok("click", "#details");
+    await ok("flow", "save", "consent-guard", "--actions");
+    buttons = `<button id="details-new">Reveal details</button>
+      <div id="cookie-consent" style="position:fixed;inset:0;z-index:5">Cookies
+        <button id="reject">Reject all</button></div>
+      <script>
+        const inputs = { target: 0, overlay: 0, escape: 0 };
+        document.querySelector("#details-new").addEventListener("click", () => inputs.target++);
+        document.querySelector("#reject").addEventListener("click", () => {
+          inputs.overlay++;
+          document.querySelector("#details-new").setAttribute("aria-label", "Other action");
+          document.querySelector("#cookie-consent").remove();
+        });
+        document.addEventListener("keydown", event => { if (event.key === "Escape") inputs.escape++; });
+      </script>`;
+    const { answer, status } = await browse("flow", "run", "consent-guard", "--yes");
+    const guarded = {
+      status,
+      code: answer.data?.steps?.at(-1)?.attempts?.at(-1)?.code,
+      inputs: (await ok("eval", "inputs")).result,
+    };
+    await ok("open", url);
+    await ok("click", "#details-new");
+    expect((await ok("eval", "inputs")).result).toEqual({ target: 1, overlay: 1, escape: 0 });
+    expect(guarded).toEqual({ status: 1, code: "covered", inputs: { target: 0, overlay: 0, escape: 0 } });
+    expect(answer.error).toContain("its recorded button is covered");
   });
 
   test.skipIf(!oldCLI)("older readers refuse new guarded actions and can replay earlier files loosely", async () => {

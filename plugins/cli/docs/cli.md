@@ -1508,7 +1508,7 @@ plain rule, and what a rule can't fix is kept as structured data for whoever fix
   selector no longer matches. Replay stops if the CSS selector matches more than one element or points to a
   different element, or if the exact name is missing or shared by several buttons. With no matching CSS,
   one same-named button can stand in for the original. The click rechecks its target before dispatch. If an
-  overlay blocks the click, replay can press Escape and retry once on the same verified node.
+  overlay blocks the verified button, replay stops and reports the obstruction for you to handle.
   To choose a different target, pass an explicit locator to `flow heal`. Newly saved exact button steps
   require a CLI that understands their recorded selector field. Record the click again with that CLI to
   capture an exact button match. Resaving an earlier CSS-only recording keeps it CSS-only.
