@@ -438,8 +438,8 @@ async function findWith(ctx: Ctx, argv: string[]): Promise<Result> {
     await verifySelector();
     const loader = page.loader(frame);
     verify = async () => {
-      await verifySelector();
       const [current] = await findRole(ctx, page, frame, value, wantedName, exact);
+      await verifySelector();
       if (page.mainFrame !== frame || page.loader(frame) !== loader || current.backendId !== element.backendId) {
         throw new BrowseError("The recorded button changed while preparing the click", null, "ambiguous");
       }

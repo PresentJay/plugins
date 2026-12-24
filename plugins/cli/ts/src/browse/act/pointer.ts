@@ -1062,30 +1062,14 @@ function isDict(value: unknown): boolean {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-const domClickFocus = "el.focus && el.focus({ preventScroll: true });";
-const domClickPress = "el.click();";
 const ACTIONS_DOM_CLICK = `(el) => {
-${ACTIONS_DOM_CLICK_CHECKS}  ${domClickFocus}
-  ${domClickPress}
-  return true;
-}`;
-const ACTIONS_DOM_CLICK_PHASE = `(el, mode) => {
-${ACTIONS_DOM_CLICK_CHECKS}  if (mode !== "click") ${domClickFocus}
-  if (mode !== "focus") ${domClickPress}
+${ACTIONS_DOM_CLICK_CHECKS}  el.focus && el.focus({ preventScroll: true });
+  el.click();
   return true;
 }`;
 
-export async function domClick(page: Page, element: Element, error: BrowseError, verify?: () => Promise<void>): Promise<void> {
-  const dispatch = async () => {
-    if (!verify) return page.call(ACTIONS_DOM_CLICK, [element], { frame: element.frame });
-    await page.requireVisible();
-    await verify();
-    const prepared = await page.call(ACTIONS_DOM_CLICK_PHASE, [element, "focus"], { frame: element.frame });
-    if (prepared !== true) return prepared;
-    await page.requireVisible();
-    await verify();
-    return page.call(ACTIONS_DOM_CLICK_PHASE, [element, "click"], { frame: element.frame });
-  };
+export async function domClick(page: Page, element: Element, error: BrowseError): Promise<void> {
+  const dispatch = () => page.call(ACTIONS_DOM_CLICK, [element], { frame: element.frame });
   let clicked = await dispatch();
   if (isDict(clicked)) {
     const unblocked = async () => {
@@ -1151,8 +1135,8 @@ export async function click(
       page.state.clickNote = `${element.label} has no box of its own, so the click went to its visible content`;
       return;
     }
-    if (pointerOnly || position !== null || error.code !== "outside_viewport" || count !== 1 || button !== "left") throw error;
-    await domClick(page, element, error, verify);
+    if (beforePress !== null || position !== null || error.code !== "outside_viewport" || count !== 1 || button !== "left") throw error;
+    await domClick(page, element, error);
     return;
   }
   const input = inputOf(page);
@@ -1173,16 +1157,29 @@ export async function click(
       await mouse.move(x, y, humanize);
       if (typeof beforePress === "function") {
         await beforePress();
-      } else {
-        await beforePress.verify();
-        const hit = await page.call(`(el, x, y) =>
-          el.isConnected && ardiaBrowse.hitTest(el, x, y) === null &&
-          (!el.labels?.length || el.contains(el.getRootNode().elementFromPoint(x, y)))`,
-          [element, roundCoordinate(x), roundCoordinate(y)], { frame: element.frame, read: true });
-        if (hit !== true) throw new BrowseError("The click point no longer hits the recorded button", null, "ambiguous");
+        await mouse.down(which);
+        await mouse.up(which);
+        return;
       }
-      await mouse.down(which);
-      await mouse.up(which);
+      const checkPoint = async (commit: boolean) => {
+        await beforePress.verify();
+        const hit = await page.call(`(el, x, y, commit) => {
+          if (!el.isConnected || ardiaBrowse.hitTest(el, x, y) !== null ||
+              (el.labels?.length && !el.contains(el.getRootNode().elementFromPoint(x, y)))) return false;
+          if (commit) {
+            if (typeof el.click !== "function" || el.matches(":disabled")) return false;
+            el.click();
+          }
+          return true;
+        }`, [element, roundCoordinate(x), roundCoordinate(y), commit], { frame: element.frame, read: !commit });
+        if (hit !== true) throw new BrowseError("The recorded button can no longer be clicked at that point", null, "ambiguous");
+      };
+      await checkPoint(false);
+      // Chromium only generates a click when the press started with a positive click count.
+      await mouse.dispatchButton("mousePressed", which, 0);
+      await mouse.dispatchButton("mouseReleased", which, 0);
+      await page.requireVisible();
+      await checkPoint(true);
       return;
     }
     if (humanize || count === 1) {

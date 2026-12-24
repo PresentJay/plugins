@@ -129,7 +129,10 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
       buttons = markup;
       const { answer, status } = await browse("flow", "run", "details", "--yes");
       const attempt = answer.data?.steps?.at(-1)?.attempts?.at(-1);
-      return { status, code: attempt?.code ?? null, tier: attempt?.tier, clicks: (await ok("get", "text", "#count")).text };
+      return {
+        status, code: attempt?.code ?? null, tier: attempt?.tier, clicks: (await ok("get", "text", "#count")).text,
+        focusChanges: (await ok("eval", "Number(document.body.dataset.focusChanges || 0)")).result,
+      };
     };
     const unchanged = await replay('<button id="details">Reveal details</button>');
     const lateName = await replay(`<button id="details" onpointermove="this.setAttribute('aria-label', 'Other action')">Reveal details</button>`);
@@ -139,7 +142,10 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
     const clipped = (attributes = "") => `<div style="overflow:hidden;width:100px;height:50px">
       <button id="details" style="margin-left:-500px;white-space:nowrap" ${attributes}>Reveal details</button></div>`;
     const offscreen = await replay(clipped());
-    const renamedOnFocus = await replay(clipped(`onfocus="this.setAttribute('aria-label', 'Other action')"`));
+    const renameOnFocus = `onfocus="this.setAttribute('aria-label', 'Other action'); document.body.dataset.focusChanges = 1"`;
+    const renamedOnFocus = await replay(clipped(renameOnFocus));
+    const renamedOnPointerFocus = await replay(`<button id="details" ${renameOnFocus}>Reveal details</button>`);
+    const renamedOnDown = await replay(`<button id="details" onmousedown="this.setAttribute('aria-label', 'Other action')">Reveal details</button>`);
     const overlay = '<div id="cover" style="position:fixed;inset:0;z-index:5">Temporary overlay</div>';
     const blockedByOverlay = await replay('<button id="details">Reveal details</button>' + overlay);
     const blockedWithEscapeHandler = await replay('<button id="details">Reveal details</button><button id="copy">Another action</button>' + overlay +
@@ -165,22 +171,24 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
 
     expect({
       command: click.command, recorded: click.action.recorded_selector, fingerprint: click.action.fingerprint, candidates: click.action.candidates,
-      unchanged, lateName, moved, offscreen, renamedOnFocus, blockedByOverlay, blockedWithEscapeHandler, otherSameName, renamed, ambiguous, missing, disagreed, cssAmbiguous,
+      unchanged, lateName, moved, offscreen, renamedOnFocus, renamedOnPointerFocus, renamedOnDown, blockedByOverlay, blockedWithEscapeHandler, otherSameName, renamed, ambiguous, missing, disagreed, cssAmbiguous,
     }).toEqual({
       command: ["click", "#details"], recorded: "#details", fingerprint: { role: "button", name, exact: true }, candidates: [],
-      unchanged: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
-      lateName: { status: 1, code: "not_found", tier: "fingerprint", clicks: "0" },
-      moved: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
-      offscreen: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
-      renamedOnFocus: { status: 1, code: "not_found", tier: "fingerprint", clicks: "0" },
-      blockedByOverlay: { status: 1, code: "covered", tier: "fingerprint", clicks: "0" },
-      blockedWithEscapeHandler: { status: 1, code: "covered", tier: "fingerprint", clicks: "0" },
-      otherSameName: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
-      renamed: { status: 0, code: null, tier: "fingerprint", clicks: "1" },
-      ambiguous: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
-      missing: { status: 1, code: "not_found", tier: "fingerprint", clicks: "0" },
-      disagreed: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
-      cssAmbiguous: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0" },
+      unchanged: { status: 0, code: null, tier: "fingerprint", clicks: "1", focusChanges: 0 },
+      lateName: { status: 1, code: "not_found", tier: "fingerprint", clicks: "0", focusChanges: 0 },
+      moved: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0", focusChanges: 0 },
+      offscreen: { status: 1, code: "outside_viewport", tier: "fingerprint", clicks: "0", focusChanges: 0 },
+      renamedOnFocus: { status: 1, code: "outside_viewport", tier: "fingerprint", clicks: "0", focusChanges: 0 },
+      renamedOnPointerFocus: { status: 1, code: "not_found", tier: "fingerprint", clicks: "0", focusChanges: 1 },
+      renamedOnDown: { status: 1, code: "not_found", tier: "fingerprint", clicks: "0", focusChanges: 0 },
+      blockedByOverlay: { status: 1, code: "covered", tier: "fingerprint", clicks: "0", focusChanges: 0 },
+      blockedWithEscapeHandler: { status: 1, code: "covered", tier: "fingerprint", clicks: "0", focusChanges: 0 },
+      otherSameName: { status: 0, code: null, tier: "fingerprint", clicks: "1", focusChanges: 0 },
+      renamed: { status: 0, code: null, tier: "fingerprint", clicks: "1", focusChanges: 0 },
+      ambiguous: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0", focusChanges: 0 },
+      missing: { status: 1, code: "not_found", tier: "fingerprint", clicks: "0", focusChanges: 0 },
+      disagreed: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0", focusChanges: 0 },
+      cssAmbiguous: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0", focusChanges: 0 },
     });
   });
 
@@ -213,6 +221,27 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
     expect((await ok("eval", "inputs")).result).toEqual({ target: 1, overlay: 1, escape: 0 });
     expect(guarded).toEqual({ status: 1, code: "covered", inputs: { target: 0, overlay: 0, escape: 0 } });
     expect(answer.error).toContain("its recorded button is covered");
+  });
+
+  test("a missing non-exact link keeps the generic replay error", async () => {
+    buttons = '<button id="details">Reveal details</button>';
+    await ok("open", url);
+    await ok("click", "#details");
+    const saved = await ok("flow", "save", "legacy-link-error", "--actions");
+    const flow = JSON.parse(fs.readFileSync(saved.path, "utf8"));
+    const step = flow.steps.at(-1);
+    step.action.fingerprint = { role: "link", name: "More" };
+    step.action.intent = 'click the "More" link';
+    step.action.candidates = [];
+    delete step.action.recorded_selector;
+    fs.writeFileSync(saved.path, JSON.stringify(flow));
+
+    const { answer, status } = await browse("flow", "run", "legacy-link-error", "--yes");
+    expect(status).toBe(1);
+    expect(answer.data.steps.at(-1).attempts).toEqual([
+      expect.objectContaining({ tier: "fingerprint", code: "not_found" }),
+    ]);
+    expect(answer.error).toContain("its selectors, an Escape retry and its role and name all missed");
   });
 
   test.skipIf(!oldCLI)("older readers refuse new guarded actions and can replay earlier files loosely", async () => {

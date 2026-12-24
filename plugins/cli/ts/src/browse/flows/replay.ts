@@ -53,8 +53,8 @@ export interface Driver {
 
 export type ReplayStep = { seq: number; action: Action | null; command?: string[] | null };
 
-function usesCapturedButton(step: ReplayStep): boolean {
-  return step.action?.fingerprint?.exact === true;
+export function usesCapturedButton(step: ReplayStep | undefined): boolean {
+  return step?.action?.fingerprint?.exact === true;
 }
 
 function clip(text: string, limit: number): string {

@@ -21,7 +21,7 @@ import { Ctx as CommandCtx } from "../commands/ctx.ts";
 import { handlerOf, hooks } from "../commands/index.ts";
 import { addEpisodes } from "./episodes.ts";
 import { fixtureDir, fixtureFiles, lostFields, shapeDrift, writeFixture } from "./fixture.ts";
-import { type Driver, replay, type ReplayStep, scrubbed } from "./replay.ts";
+import { type Driver, replay, type ReplayStep, scrubbed, usesCapturedButton } from "./replay.ts";
 
 export const RUN_TIMEOUT = 60.0;
 export const BODY_LIMIT = 8 * 1024 * 1024;
@@ -307,9 +307,9 @@ export async function replayFlow(ctx: Ctx, root: string, flow: Json, values: Rec
     mark(root, flow, false);
     flag("flow_step_failed", true);
     const last = report.outcomes.at(-1);
-    const fingerprint = last?.attempts[0]?.tier === "fingerprint";
+    const fingerprint = usesCapturedButton(steps[report.outcomes.length - 1]);
     const why = last?.fatal ?? (fingerprint
-      ? last.attempts[0]?.code === "covered" ? "its recorded button is covered" : "its recorded button could not be clicked"
+      ? last?.attempts[0]?.code === "covered" ? "its recorded button is covered" : "its recorded button could not be clicked"
       : "its selectors, an Escape retry and its role and name all missed");
     throw new BrowseError(
       `${flow["name"]} stopped at step ${last?.seq} (${last?.intent}): ${why}. ` +
