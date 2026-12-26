@@ -52,3 +52,27 @@ test("read refuses an oversized URL list without fetching its prefix", async () 
     t.done();
   }
 }, 20_000);
+
+test("an invalid idle timeout is reported without waiting for the URL list", async () => {
+  const t = scratch();
+  const child = Bun.spawn([PROGRAM, "browse", "read", "--json", "--idle-timeout=invalid", "-"], {
+    cwd: t.root,
+    env: { ARDIA_DATA_DIR: t.data, ARDIA_CLI_HOME: t.root, ARDIA_TELEMETRY: "off" },
+    stdin: "pipe",
+    stdout: "pipe",
+    timeout: 3_000,
+  });
+  try {
+    const [status, stdout] = await Promise.all([child.exited, new Response(child.stdout).text()]);
+    expect(status).toBe(1);
+    expect(JSON.parse(stdout)).toMatchObject({
+      success: false,
+      code: "usage_error",
+      error: "--idle-timeout takes 10s, 3m, 1h or milliseconds",
+    });
+    expect(existsSync(t.browse)).toBe(false);
+  } finally {
+    child.stdin.end();
+    t.done();
+  }
+});

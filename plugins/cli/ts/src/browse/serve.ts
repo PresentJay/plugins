@@ -388,7 +388,9 @@ export async function roundTrip(found: Found, rest: string[], secrets: Secrets, 
   const keySource = endpointKey(endpoint, root);
   let stdin: Value = null;
   const urlArgs = rest[0] === "read" ? rest.slice(1) : undefined;
-  if (urlArgs && !servesHere("read", urlArgs)) {
+  const daemonRead = urlArgs !== undefined && !servesHere("read", urlArgs);
+  if (daemonRead) {
+    checkIdle(found);
     stdin = await daemonErrors(() => readStdinUrls(urlArgs), Object.fromEntries(options));
     if (stdin instanceof Map) return stdin;
   }
@@ -403,7 +405,7 @@ export async function roundTrip(found: Found, rest: string[], secrets: Secrets, 
   options.set("_session", session);
   const stdinWanted = wantsStdin(command, rest.slice(1));
   const errors = stdinWanted ? pythonStdioErrors() : "strict";
-  checkIdle(found);
+  if (!daemonRead) checkIdle(found);
   const key = sessionKey(namespace, keySource, session, process.env.ARDIA_BROWSE_FOR_PLUGIN === "1");
   const args = rest.slice(1);
   const withNotice = (answer: JsonObject): JsonObject => {
