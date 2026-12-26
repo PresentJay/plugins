@@ -154,6 +154,7 @@ test("browse treats help flags after -- as script filenames", () => {
   const script = (...args: string[]) => run("browse", "--session", "help-separator", "--json", "script", ...args);
   try {
     expect(script("--help").stdout).toStartWith("ardia browse script");
+    expect(script("--eval", "--", "--help").stdout).toStartWith("ardia browse script");
     for (const file of ["--help", "-h"]) {
       writeFileSync(path.join(t.root, file), `return ${JSON.stringify(file)}`);
       const result = script("--", file);
