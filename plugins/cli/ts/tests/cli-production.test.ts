@@ -119,6 +119,20 @@ test("browse refuses out-of-range endpoint ports before starting a daemon", () =
   }
 });
 
+test("browse ignores unused TCP port ranges for local commands and close --all", () => {
+  const t = scratch();
+  const run = client(t.root, t.data);
+  try {
+    for (const command of [["notes", "list"], ["close", "--all"]]) {
+      const result = run("browse", "--json", "--port=65536", ...command);
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout)).toMatchObject({ success: true });
+    }
+  } finally {
+    t.done();
+  }
+});
+
 test("a closed output pipe ends listings, help, version and browse without an exception", async () => {
   const { pipe } = await import("./parity/ffi.ts");
   const { closeSync } = await import("node:fs");

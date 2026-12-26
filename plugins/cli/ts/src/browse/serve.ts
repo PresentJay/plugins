@@ -381,31 +381,31 @@ export async function roundTrip(found: Found, rest: string[], secrets: Secrets, 
   const { entries: options, timeout } = optionsFrom(found);
   let session = sessionName(found);
   const namespace = namespaceName(found);
-  const chosen = endpointChoice(found);
-  const endpoint = chosen;
+  if (rest[0] === "repl") rest = ["script", "--repl", ...rest.slice(1)];
+  const command = rest[0] as string;
+  const args = rest.slice(1);
+  const runsLocally = servesHere(command, args);
+  const closesAll = command === "close" && args.includes("--all");
+  const endpoint = endpointChoice(found, !runsLocally && !closesAll);
   for (const secret of urlsWithSecrets(endpoint.ws)) secrets.add(secret);
   const root = rootOf(endpoint);
   const keySource = endpointKey(endpoint, root);
-  const rawCommand = rest[0] as string;
-  if (rawCommand === "repl") rest = ["script", "--repl", ...rest.slice(1)];
-  const command = rest[0] as string;
-  if (command === "script" && rest.slice(1).some((arg) => arg === "--repl" || arg === "--persist") && found.flag("content_boundaries") !== true) {
+  if (command === "script" && args.some((arg) => arg === "--repl" || arg === "--persist") && found.flag("content_boundaries") !== true) {
     options.set("compact_boundaries", true);
   }
-  const auto = autoSessionsOn(found) && (command === "session" || !servesHere(command, rest.slice(1))) ? await autoSession(root, namespace, keySource, timeout, call) : null;
+  const auto = autoSessionsOn(found) && (command === "session" || !runsLocally) ? await autoSession(root, namespace, keySource, timeout, call) : null;
   if (auto !== null) session = auto.session;
   options.set("_session", session);
-  const stdinWanted = wantsStdin(command, rest.slice(1));
+  const stdinWanted = wantsStdin(command, args);
   const errors = stdinWanted ? pythonStdioErrors() : "strict";
   checkIdle(found);
   const key = sessionKey(namespace, keySource, session, process.env.ARDIA_BROWSE_FOR_PLUGIN === "1");
-  const args = rest.slice(1);
   const withNotice = (answer: JsonObject): JsonObject => {
     if (auto?.notice) answer.set("err", `${auto.notice}\n${typeof answer.get("err") === "string" ? answer.get("err") : ""}`);
     return answer;
   };
   const plainOptions = Object.fromEntries(options) as Record<string, unknown>;
-  if (servesHere(command, args)) {
+  if (runsLocally) {
     const local = await localAnswer(() => runLocal(command, args, root, plainOptions, process.cwd()), plainOptions);
     if (local !== undefined) return local;
   }
@@ -423,7 +423,7 @@ export async function roundTrip(found: Found, rest: string[], secrets: Secrets, 
     stdin = await daemonErrors(() => scriptSource(args, process.cwd(), expandScriptPath), plainOptions);
     if (stdin instanceof Map) return stdin;
   }
-  if (command === "close" && args.includes("--all")) return closeAll(root, plainOptions, timeout, call);
+  if (closesAll) return closeAll(root, plainOptions, timeout, call);
   if (stdinWanted) {
     sayReadingStdin();
     const raw = await readStdin(MAX_REQUEST);
