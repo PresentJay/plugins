@@ -99,12 +99,13 @@ test("browse refuses out-of-range endpoint ports before starting a daemon", () =
   const t = scratch();
   const run = client(t.root, t.data);
   try {
-    for (const [option, port, label] of [
-      ["--port", "-1", "--port"],
-      ["--port", "65536", "--port"],
-      ["--cdp", "0", "CDP port"],
-    ]) {
-      const result = run("browse", "--json", `${option}=${port}`, "get", "title");
+    for (const [options, label, port] of [
+      [["--port=-1"], "--port", -1],
+      [["--port=65536"], "--port", 65536],
+      [["--cdp=0"], "CDP port", 0],
+      [["--port=", "--cdp=0"], "CDP port", 0],
+    ] as const) {
+      const result = run("browse", "--json", ...options, "get", "title");
       expect(result.status).toBe(1);
       expect(JSON.parse(result.stdout)).toMatchObject({
         success: false,
