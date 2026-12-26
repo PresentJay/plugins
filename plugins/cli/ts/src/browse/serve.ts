@@ -381,25 +381,26 @@ export async function roundTrip(found: Found, rest: string[], secrets: Secrets, 
   const { entries: options, timeout } = optionsFrom(found);
   let session = sessionName(found);
   const namespace = namespaceName(found);
-  if (rest[0] === "repl") rest = ["script", "--repl", ...rest.slice(1)];
-  const command = rest[0] as string;
-  const args = rest.slice(1);
-  const runsLocally = servesHere(command, args);
-  const closesAll = command === "close" && args.includes("--all");
+  const runsLocally = servesHere(rest[0] as string, rest.slice(1));
+  const closesAll = rest[0] === "close" && rest.includes("--all");
   const endpoint = endpointChoice(found, !runsLocally && !closesAll);
   for (const secret of urlsWithSecrets(endpoint.ws)) secrets.add(secret);
   const root = rootOf(endpoint);
   const keySource = endpointKey(endpoint, root);
-  if (command === "script" && args.some((arg) => arg === "--repl" || arg === "--persist") && found.flag("content_boundaries") !== true) {
+  const rawCommand = rest[0] as string;
+  if (rawCommand === "repl") rest = ["script", "--repl", ...rest.slice(1)];
+  const command = rest[0] as string;
+  if (command === "script" && rest.slice(1).some((arg) => arg === "--repl" || arg === "--persist") && found.flag("content_boundaries") !== true) {
     options.set("compact_boundaries", true);
   }
   const auto = autoSessionsOn(found) && (command === "session" || !runsLocally) ? await autoSession(root, namespace, keySource, timeout, call) : null;
   if (auto !== null) session = auto.session;
   options.set("_session", session);
-  const stdinWanted = wantsStdin(command, args);
+  const stdinWanted = wantsStdin(command, rest.slice(1));
   const errors = stdinWanted ? pythonStdioErrors() : "strict";
   checkIdle(found);
   const key = sessionKey(namespace, keySource, session, process.env.ARDIA_BROWSE_FOR_PLUGIN === "1");
+  const args = rest.slice(1);
   const withNotice = (answer: JsonObject): JsonObject => {
     if (auto?.notice) answer.set("err", `${auto.notice}\n${typeof answer.get("err") === "string" ? answer.get("err") : ""}`);
     return answer;
