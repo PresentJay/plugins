@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { existsSync } from "node:fs";
 import { MAX_STDIN } from "../src/browse/read/args.ts";
 import { PROGRAM, scratch } from "./m3/daemon-helpers.ts";
 
@@ -14,7 +15,7 @@ test("read refuses an oversized URL list without fetching its prefix", async () 
     },
   });
   const first = `${site.url}first\n`;
-  const full = first + "#" + "x".repeat(MAX_STDIN - first.length - 2) + "\n";
+  const full = first + "#" + "🦦".repeat(MAX_STDIN - first.length - 2) + "\n";
   const oversized = full + `${site.url}second\n`;
   const run = async (argv: string[], stdin: string) => {
     const child = Bun.spawn([PROGRAM, "browse", "read", "--json", ...argv], {
@@ -28,7 +29,8 @@ test("read refuses an oversized URL list without fetching its prefix", async () 
     return { status, answer: JSON.parse(stdout) };
   };
   try {
-    for (const argv of [["--http", "--raw", "--stdin"], ["-"]]) {
+    const localForms = [["--http", "--raw", "--stdin"], ["--http", "--raw", "-"]];
+    for (const argv of [...localForms, ["-"]]) {
       const result = await run(argv, oversized);
       expect(result.status).toBe(1);
       expect(result.answer).toMatchObject({
@@ -38,10 +40,13 @@ test("read refuses an oversized URL list without fetching its prefix", async () 
       });
       expect(requests).toEqual([]);
     }
-    const atLimit = await run(["--http", "--raw", "--stdin"], full);
-    expect(atLimit.status).toBe(0);
-    expect(atLimit.answer.success).toBe(true);
-    expect(requests).toEqual(["/first"]);
+    expect(existsSync(t.browse)).toBe(false);
+    for (const argv of localForms) {
+      const atLimit = await run(argv, full);
+      expect(atLimit.status).toBe(0);
+      expect(atLimit.answer.success).toBe(true);
+    }
+    expect(requests).toEqual(["/first", "/first"]);
   } finally {
     site.stop(true);
     t.done();
