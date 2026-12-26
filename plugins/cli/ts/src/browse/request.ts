@@ -141,6 +141,10 @@ export function endpointChoice(found: Found): Endpoint {
     const parsed = pythonInt(port);
     if ("invalid" in parsed) throw new Usage("--port takes a number");
     number = parsed.value;
+    if (number < 1n || number > 65535n) {
+      const source = found.value("port") === undefined ? "CDP port" : "--port";
+      throw new Usage(`${source} must be between 1 and 65535, not ${number}`);
+    }
   }
   if (!ws && number === undefined) checkEnvEndpoint(process.env);
   return { ws, port: number, dataDir: found.value("data_dir") };
