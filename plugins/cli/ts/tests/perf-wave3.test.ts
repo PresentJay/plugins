@@ -343,6 +343,11 @@ describe.skipIf(!BUILT)("Wave 3 native thin client", () => {
     expect(help.status, help.report).toBe(0);
     expect(help.stdout).toContain("ardia browse");
 
+    const helpAfterDash = await runCli(["browse", "--port", "9996", "--data-dir", dir, "--session", "fb", "get", "--", "--help"], { env: envPlain });
+    expect(helpAfterDash.status, helpAfterDash.report).toBe(0);
+    expect(helpAfterDash.stdout).toContain("get");
+    expect(seen.length).toBe(1);
+
     const tildeFile = path.join(home, "script + file");
     fs.writeFileSync(tildeFile, "40 + 2\n");
     const rTilde = await runCli(["repl", "--port", "9996", "--data-dir", dir, "--session", "fb", "~/script + file"], { env: envPlain });
@@ -387,13 +392,6 @@ describe.skipIf(!BUILT)("Wave 3 native thin client", () => {
     expect(seen.length).toBe(8);
     expect(seen[7]?.["thin_client"]).toBe(true);
     expect((seen[7]?.["options"] as Record<string, unknown>)?.["json"]).toBe(false);
-
-    const helpAfterDash = await runCli(["browse", "--port", "9996", "--data-dir", dir, "--session", "fb", "get", "--", "--help"], { env: envPlain });
-    expect(helpAfterDash.status, helpAfterDash.report).toBe(0);
-    expect(helpAfterDash.stdout).toBe("core-ok\n");
-    expect(seen.length).toBe(9);
-    expect(seen[8]?.["thin_client"]).toBeUndefined();
-    expect(seen[8]?.["argv"]).toEqual(["get", "--", "--help"]);
   });
 
   test("thin client matches core coercion for falsy out/err and string exit codes", async () => {

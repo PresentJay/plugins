@@ -124,25 +124,33 @@ export function splitGlobals(argv: readonly string[]): { found: Found; rest: str
 export function hasHelpFlag(rest: readonly string[]): boolean {
   const command = rest[0] === undefined ? undefined : canonical(rest[0]);
   const positionals: string[] = [];
+  let afterDash = false;
   for (let i = 1; i < rest.length; i += 1) {
     const token = rest[i] as string;
-    if (token === "--") break;
-    if (command === "fill" && positionals.length === 0 && (token === "-s" || token === "--selector" || token.startsWith("--selector="))) {
-      const value = token.startsWith("--selector=") ? token.slice("--selector=".length) : rest[i + 1];
-      if (!token.startsWith("--selector=") && i + 1 < rest.length) i += 1;
-      if (value !== undefined) positionals.push(value);
+    if (!afterDash && token === "--") {
+      if (command === "script" || command === "repl") return false;
+      afterDash = true;
       continue;
     }
-    if (command !== undefined && opaqueSlot(command, positionals)) {
-      positionals.push(token);
-      continue;
+    if (!afterDash) {
+      if (command === "fill" && positionals.length === 0 && (token === "-s" || token === "--selector" || token.startsWith("--selector="))) {
+        const value = token.startsWith("--selector=") ? token.slice("--selector=".length) : rest[i + 1];
+        if (!token.startsWith("--selector=") && i + 1 < rest.length) i += 1;
+        if (value !== undefined) positionals.push(value);
+        continue;
+      }
+      if (command !== undefined && opaqueSlot(command, positionals)) {
+        positionals.push(token);
+        continue;
+      }
+      if (command === "wait" && waitTakesNext(token, rest[i + 1])) {
+        i += 1;
+        continue;
+      }
+      if (token === "--help-all") return true;
+      if (!token.startsWith("-")) positionals.push(token);
     }
-    if (command === "wait" && waitTakesNext(token, rest[i + 1])) {
-      i += 1;
-      continue;
-    }
-    if (token === "--help" || token === "-h" || token === "--help-all") return true;
-    if (!token.startsWith("-")) positionals.push(token);
+    if (token === "--help" || token === "-h") return true;
   }
   return false;
 }
