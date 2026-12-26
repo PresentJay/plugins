@@ -11,8 +11,8 @@ import { Absent, CONNECT_WAIT_MS, connect, exchange, Interrupted, type Link, Sta
 import { encodeError } from "./output.ts";
 import type { Secrets } from "../redact.ts";
 import { agentEnv, endpointChoice, endpointKey, envSession, namespaceName, optionsFrom, rootOf, sessionKey, sessionName, sessionOwner, splitUrl, urlsWithSecrets } from "./request.ts";
-import { closeDir } from "../privatefs.ts";
-import { AUTO_SESSION_CAP, checkSocket, deriveAutoSession, EVICT_TOKEN, withoutClaim, withoutSession, NoDaemon, openBrowseDir, osFailure, type Reservation, reservationHolds, resetNotice, settleEviction, type Token, issueToken, useAutoSession, withRegistry } from "./session.ts";
+import { close, closeDir } from "../privatefs.ts";
+import { autoReadHeld, AUTO_SESSION_CAP, checkSocket, deriveAutoSession, EVICT_TOKEN, holdAutoRead, withoutClaim, withoutSession, NoDaemon, openBrowseDir, osFailure, type Reservation, reservationHolds, resetNotice, settleEviction, type Token, issueToken, useAutoSession, withRegistry } from "./session.ts";
 import { lockHeld } from "./paths.ts";
 import { truthy as argTruthy } from "./args.ts";
 import { awaitDaemon, DaemonDidNotStart, spawnDaemon } from "./daemon/spawn.ts";
@@ -315,7 +315,7 @@ async function autoSession(root: string, namespace: string, keySource: string, t
     const live = (key: string) => lockHeld(`${key}.lock`, dir.fd);
     try {
       used = registryIn(root, (registry) => {
-        const next = useAutoSession(registry, daemonKey, now(), live, AUTO_SESSION_CAP, () => issueToken(dir.fd, now()));
+        const next = useAutoSession(registry, daemonKey, now(), live, AUTO_SESSION_CAP, () => issueToken(dir.fd, now()), (key) => autoReadHeld(dir.fd, key));
         return { registry: next.pending ? null : next.registry, value: { reset: next.reset, evict: next.evict, overCap: next.overCap, pending: next.pending, claim: next.claim } };
       });
     } finally {
@@ -389,18 +389,30 @@ export async function roundTrip(found: Found, rest: string[], secrets: Secrets, 
   let stdin: Value = null;
   const urlArgs = rest[0] === "read" ? rest.slice(1) : undefined;
   const daemonRead = urlArgs !== undefined && !servesHere("read", urlArgs);
-  if (daemonRead) {
-    checkIdle(found);
-    stdin = await daemonErrors(() => readStdinUrls(urlArgs), Object.fromEntries(options));
-    if (stdin instanceof Map) return stdin;
-  }
   const rawCommand = rest[0] as string;
   if (rawCommand === "repl") rest = ["script", "--repl", ...rest.slice(1)];
   const command = rest[0] as string;
   if (command === "script" && rest.slice(1).some((arg) => arg === "--repl" || arg === "--persist") && found.flag("content_boundaries") !== true) {
     options.set("compact_boundaries", true);
   }
-  const auto = autoSessionsOn(found) && (command === "session" || !servesHere(command, rest.slice(1))) ? await autoSession(root, namespace, keySource, timeout, call) : null;
+  const useAuto = autoSessionsOn(found) && (command === "session" || !servesHere(command, rest.slice(1)));
+  let readSession: string | null = null;
+  let readHold: number | undefined;
+  let auto: Auto | null = null;
+  try {
+    if (daemonRead) {
+      checkIdle(found);
+      stdin = await daemonErrors(() => readStdinUrls(urlArgs, () => {
+        if (!useAuto) return;
+        readSession = deriveAutoSession(process.cwd());
+        readHold = holdAutoRead(root, sessionKey(namespace, keySource, readSession));
+      }), Object.fromEntries(options));
+      if (stdin instanceof Map) return stdin;
+    }
+    if (useAuto) auto = await autoSession(root, namespace, keySource, timeout, call, readSession);
+  } finally {
+    close(readHold);
+  }
   if (auto !== null) session = auto.session;
   options.set("_session", session);
   const stdinWanted = wantsStdin(command, rest.slice(1));

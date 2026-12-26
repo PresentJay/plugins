@@ -12,7 +12,7 @@ import { Daemon } from "../src/browse/daemon/server.ts";
 import { closeFd } from "../src/browse/paths.ts";
 import { MASKED, maskEchoes } from "../src/browse/snapshot/mask.ts";
 import { Node } from "../src/browse/snapshot/tree.ts";
-import { EVICT_TOKEN, withRegistry } from "../src/browse/session.ts";
+import { EVICT_TOKEN, holdAutoRead, withRegistry } from "../src/browse/session.ts";
 import { dumps } from "../src/json.ts";
 import { addVaultSecret, clearSecrets, redact, redactJson } from "../src/redact.ts";
 import { save as saveOut } from "../src/browse/outfile.ts";
@@ -77,7 +77,7 @@ describe("login reads one locked snapshot of the profile", () => {
 });
 
 describe("an eviction close checks its reservation inside the daemon", () => {
-  test("a stale token is refused with session_busy, the current one closes", async () => {
+  test("a stale token or a read waiting for stdin blocks eviction, and a released read lets it close", async () => {
     const found = scratch();
     made.push(found);
     const daemon = quietWatchdog(new Daemon(parseConfig(dumps(config(found.data, "a-victim", {}, 9), "spaced"))));
@@ -88,6 +88,20 @@ describe("an eviction close checks its reservation inside the daemon", () => {
       expect(stale[0]).toBe(1);
       expect(stale[1]).toContain('"code":"session_busy"');
       expect(daemon.stopping).toBe(false);
+      fs.writeFileSync(path.join(found.browse, `${daemon.key}.json`), "{}", { mode: 0o600 });
+      const first = holdAutoRead(found.data, daemon.key);
+      const second = holdAutoRead(found.data, daemon.key);
+      closeFd(first);
+      try {
+        expect(first).toBeDefined();
+        expect(second).toBeDefined();
+        const waiting = await withSignal(null, () => daemon.execute({ argv: ["close"], options: { json: true, [EVICT_TOKEN]: String(token) } }));
+        expect(waiting[0]).toBe(1);
+        expect(waiting[1]).toContain('"code":"session_busy"');
+        expect(daemon.stopping).toBe(false);
+      } finally {
+        closeFd(second);
+      }
       const current = await withSignal(null, () => daemon.execute({ argv: ["close"], options: { [EVICT_TOKEN]: String(token) } }));
       expect(current[0]).toBe(0);
       expect(daemon.stopping).toBe(true);

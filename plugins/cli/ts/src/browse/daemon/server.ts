@@ -7,7 +7,7 @@ import { ancestry, fromChain } from "../../caller.ts";
 import { codeJsonAnswer, decorateFailure } from "../answer-codes.ts";
 import { allowedFlags, commandName } from "../args.ts";
 import { cleanMetrics, outputChars } from "../answer.ts";
-import { AUTO_LOCK, AUTO_REGISTRY, EVICT_TOKEN, readRegistry, reservationHolds, withRegistry, writeRegistry } from "../session.ts";
+import { autoReadHeld, AUTO_LOCK, AUTO_REGISTRY, EVICT_TOKEN, readRegistry, reservationHolds, withRegistry, writeRegistry } from "../session.ts";
 import { codeOf, uid } from "../../paths.ts";
 import { Cancelled, currentSignal, withSignal } from "../cdp/cancel.ts";
 import { BrowseError, ConnectionLost, Unreachable } from "../daemon-errors.ts";
@@ -1324,7 +1324,10 @@ export class Daemon {
 
   evictionStillReserved(token: unknown): boolean {
     try {
-      return withRegistry({ fd: this.dirFd }, (registry) => ({ registry: null, value: reservationHolds(registry, this.key, token) }));
+      return withRegistry({ fd: this.dirFd }, (registry) => ({
+        registry: null,
+        value: reservationHolds(registry, this.key, token) && !autoReadHeld(this.dirFd, this.key),
+      }));
     } catch {
       return false;
     }

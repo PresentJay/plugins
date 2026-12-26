@@ -1,14 +1,14 @@
 import { spawnSync } from "node:child_process";
 import { createHash, randomInt } from "node:crypto";
-import { existsSync, constants as fsConstants, lstatSync, readFileSync, realpathSync, type Stats } from "node:fs";
+import { existsSync, constants as fsConstants, fstatSync, lstatSync, readFileSync, realpathSync, type Stats } from "node:fs";
 import { readPrivateJson, writePrivateJson } from "./paths.ts";
 import { constants } from "node:os";
 import { codeOf, errnoOf, join, uid } from "../paths.ts";
-import { close, type Dir, O_CREAT, O_RDONLY, O_RDWR, openPrivate, openPrivateFile, PathError, readPrivate } from "../privatefs.ts";
+import { close, closeDir, type Dir, O_CREAT, O_RDONLY, O_RDWR, openPrivate, openPrivateFile, PathError, readPrivate } from "../privatefs.ts";
 import { BrowseError, PythonCrash } from "./errors.ts";
 import { osCrash } from "../crash.ts";
 import { pythonOsError } from "../printable.ts";
-import { flock, libcLoaded, processBasicInfo, socketInfoAt, strerror } from "../libc.ts";
+import { flock, libcLoaded, openFileAt, processBasicInfo, socketInfoAt, strerror } from "../libc.ts";
 
 export const DIR_NAME = "Browse";
 const { ELOOP, ENOTDIR, ENOENT } = constants.errno;
@@ -86,6 +86,46 @@ export function lockHeld(dir: Dir, key: string): boolean {
   }
   try {
     return !flock(fd, false, false);
+  } finally {
+    close(fd);
+  }
+}
+
+function openAutoReadFile(dir: number, key: string): number | undefined {
+  // Metadata has a stable inode for a live daemon. Inspect it without creating it or repairing its mode.
+  let fd: number | undefined;
+  try {
+    fd = openFileAt(dir, `${key}.json`, O_RDONLY) ?? undefined;
+    if (fd !== undefined) {
+      const info = fstatSync(fd);
+      if (info.uid === uid() && (info.mode & 0o077) === 0) return fd;
+    }
+  } catch {}
+  close(fd);
+  return undefined;
+}
+
+export function holdAutoRead(root: string, key: string): number | undefined {
+  let fd: number | undefined;
+  let dir: Dir | undefined;
+  try {
+    dir = openPrivate(root, [DIR_NAME], false);
+    fd = openAutoReadFile(dir.fd, key);
+    if (fd !== undefined) flock(fd, false, true);
+    return fd;
+  } catch {
+    close(fd);
+    return undefined;
+  } finally {
+    closeDir(dir);
+  }
+}
+
+export function autoReadHeld(dir: number, key: string): boolean {
+  const fd = openAutoReadFile(dir, key);
+  if (fd === undefined) return false;
+  try {
+    return !flock(fd, true, false);
   } finally {
     close(fd);
   }
@@ -351,6 +391,7 @@ export function useAutoSession(
   live: (id: string) => boolean,
   cap = AUTO_SESSION_CAP,
   token: (() => Token) | null = null,
+  readHeld?: (id: string) => boolean,
 ): AutoUse {
   const freshClaims: Record<string, Token> = {};
   for (const [key, held] of Object.entries(registry.claims ?? {})) if (now - reservedAt(held) < RESERVATION_TTL) freshClaims[key] = held;
@@ -386,6 +427,7 @@ export function useAutoSession(
   const claimed: Record<string, Token> = { ...reserved };
   for (const [key] of candidates) {
     if (open <= cap) break;
+    if (readHeld?.(key)) continue;
     const held = next();
     claimed[key] = held;
     evict.push({ id: key, token: held });

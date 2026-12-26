@@ -116,9 +116,10 @@ export function readRunsHere(args: string[]): boolean {
   return parsed !== null && readRunsLocally(parsed[0] as never, parsed[1]);
 }
 
-export function readStdinUrls(args: string[]): string | null {
+export function readStdinUrls(args: string[], beforeRead?: () => void): string | null {
   const parsed = readArgs(args);
   if (parsed === null || !readsStdin(parsed[0] as never, parsed[1])) return null;
+  beforeRead?.();
   const text = readStdin(MAX_STDIN + 1);
   if (codePointLength(text) > MAX_STDIN) throw new Usage(`The URL list from stdin is over ${groupThousands(String(MAX_STDIN))} characters; split it into smaller lists`, null, "usage");
   return text;
