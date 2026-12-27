@@ -9,7 +9,8 @@ import { Usage } from "./daemon-errors.ts";
 import { Result } from "./daemon/render.ts";
 import { browseDir, checkName, closeFd, listNames, lockHeld, readPrivateJson } from "./paths.ts";
 import { ALIASES as READ_ALIASES, flags as readFlags, MAX_STDIN, readsStdin, runsLocally as readRunsLocally, singleFetch } from "./read/args.ts";
-import { worktreeRoot } from "./session.ts";
+import { osFailure, worktreeRoot } from "./session.ts";
+import { readStdin as readStdinBytes } from "./stdio.ts";
 import { untrustedText } from "./untrusted.ts";
 import { groupThousands } from "../util/numbers.ts";
 import { plainStr } from "../util/plain-values.ts";
@@ -116,11 +117,13 @@ export function readRunsHere(args: string[]): boolean {
   return parsed !== null && readRunsLocally(parsed[0] as never, parsed[1]);
 }
 
-export function readStdinUrls(args: string[], beforeRead?: () => void): string | null {
+export async function readStdinUrls(args: string[], beforeRead?: () => void): Promise<string | null> {
   const parsed = readArgs(args);
   if (parsed === null || !readsStdin(parsed[0] as never, parsed[1])) return null;
   beforeRead?.();
-  const text = readStdin(MAX_STDIN + 1);
+  const bytes = await readStdinBytes((MAX_STDIN + 1) * 4 + 4);
+  if (!(bytes instanceof Buffer)) throw osFailure(bytes);
+  const text = bytes.toString("utf8");
   if (codePointLength(text) > MAX_STDIN) throw new Usage(`The URL list from stdin is over ${groupThousands(String(MAX_STDIN))} characters; split it into smaller lists`, null, "usage");
   return text;
 }
@@ -361,7 +364,7 @@ export async function runLocal(command: string, args: string[], root: string, op
   if (command === "read") {
     const [parsed, positional] = parse(args, readFlags(), READ_ALIASES);
     if (singleFetch(parsed as never, positional)) return (await import("./read/fetch.ts")).run(positional[0] as string, parsed as never, options as never);
-    return (await import("./read/pages.ts")).readLocal(parsed as never, positional, readStdinUrls(args), options as never);
+    return (await import("./read/pages.ts")).readLocal(parsed as never, positional, await readStdinUrls(args), options as never);
   }
   if (command === "session") {
     if (args[0] === "id") {

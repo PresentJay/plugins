@@ -91,44 +91,60 @@ export function lockHeld(dir: Dir, key: string): boolean {
   }
 }
 
-function openAutoReadFile(dir: number, key: string): number | undefined {
-  // Metadata has a stable inode for a live daemon. Inspect it without creating it or repairing its mode.
-  let fd: number | undefined;
+function openLockFile(dir: number, name: string): number | undefined {
+  // NFS requires a writable descriptor for an exclusive flock.
+  const fd = openFileAt(dir, name, O_RDWR) ?? undefined;
+  if (fd === undefined) return undefined;
   try {
-    fd = openFileAt(dir, `${key}.json`, O_RDONLY) ?? undefined;
-    if (fd !== undefined) {
-      const info = fstatSync(fd);
-      if (info.uid === uid() && (info.mode & 0o077) === 0) return fd;
-    }
-  } catch {}
+    const info = fstatSync(fd);
+    if (info.uid === uid() && info.nlink === 1 && (info.mode & 0o077) === 0) return fd;
+  } catch (error) {
+    close(fd);
+    throw error;
+  }
   close(fd);
   return undefined;
 }
 
-export function holdAutoRead(root: string, key: string): number | undefined {
+export function lockAutoRead(dir: number, key: string, exclusive: boolean): number | null | undefined {
+  // Both launchers open the log before the daemon takes its liveness lock.
   let fd: number | undefined;
+  try {
+    fd = openLockFile(dir, `${key}.log`);
+    if (fd === undefined || flock(fd, exclusive, false)) return fd;
+  } catch (error) {
+    close(fd);
+    return errnoOf(error) === ENOENT ? undefined : null;
+  }
+  close(fd);
+  return null;
+}
+
+export function holdAutoRead(root: string, key: string): number | undefined {
   let dir: Dir | undefined;
+  let registryLock: number | undefined;
   try {
     dir = openPrivate(root, [DIR_NAME], false);
-    fd = openAutoReadFile(dir.fd, key);
-    if (fd !== undefined) flock(fd, false, true);
-    return fd;
+    try {
+      registryLock = openLockFile(dir.fd, AUTO_LOCK);
+    } catch (error) {
+      if (errnoOf(error) !== ENOENT) throw error;
+    }
+    // Take the shared hold between registry operations, so a candidate probe can't briefly bar it.
+    if (registryLock !== undefined) flock(registryLock, false, true);
+    return lockAutoRead(dir.fd, key, false) ?? undefined;
   } catch {
-    close(fd);
     return undefined;
   } finally {
+    close(registryLock);
     closeDir(dir);
   }
 }
 
 export function autoReadHeld(dir: number, key: string): boolean {
-  const fd = openAutoReadFile(dir, key);
-  if (fd === undefined) return false;
-  try {
-    return !flock(fd, true, false);
-  } finally {
-    close(fd);
-  }
+  const fd = lockAutoRead(dir, key, true);
+  close(fd ?? undefined);
+  return fd === null;
 }
 
 export const AUTO_SESSION_CAP = 8;

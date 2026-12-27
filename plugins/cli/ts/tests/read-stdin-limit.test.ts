@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { MAX_STDIN } from "../src/browse/read/args.ts";
-import { AUTO_REGISTRY, AUTO_SESSION_CAP } from "../src/browse/session.ts";
+import { START_TIMEOUT_MS } from "../src/browse/daemon/spawn.ts";
+import { takeLock } from "../src/browse/paths.ts";
+import { AUTO_REGISTRY, AUTO_SESSION_CAP, AUTO_TOKEN, openBrowseDir } from "../src/browse/session.ts";
+import { close, closeDir } from "../src/privatefs.ts";
 import { PROGRAM, scratch } from "./m3/daemon-helpers.ts";
 import { CHROME_ENV, launchChrome, stop } from "./m3/harness/infra.ts";
 
@@ -82,11 +85,16 @@ test("an invalid idle timeout is reported without waiting for the URL list", asy
 
 test.skipIf(!process.env[CHROME_ENV])("a slow URL list keeps its existing automatic session when another agent needs a slot", async () => {
   const t = scratch();
+  const requests: string[] = [];
   const site = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch: (request) => new Response(`<title>Fixture</title><main>${new URL(request.url).pathname} retained its session.</main>`,
-      { headers: { "content-type": "text/html" } }),
+    fetch(request) {
+      const pathname = new URL(request.url).pathname;
+      requests.push(pathname);
+      return new Response(`<title>Fixture</title><main>${pathname} retained its session.</main>`,
+        { headers: { "content-type": "text/html" } });
+    },
   });
   const profile = join(t.root, "profile");
   let chrome: Awaited<ReturnType<typeof launchChrome>> | null = null;
@@ -103,6 +111,9 @@ test.skipIf(!process.env[CHROME_ENV])("a slow URL list keeps its existing automa
     const [exit, output] = await Promise.all([child.exited, child.stdout.text()]);
     return { exit, output };
   };
+  const waitingRead = () => Bun.spawn(args("read", "-"), {
+    cwd: t.root, env: { ...env, ARDIA_AGENT_ID: "0" }, stdin: "pipe", stdout: "pipe", timeout: START_TIMEOUT_MS + 15_000,
+  });
   try {
     chrome = await launchChrome(port, profile, [800, 600]);
     const file = join(t.browse, AUTO_REGISTRY);
@@ -122,22 +133,38 @@ test.skipIf(!process.env[CHROME_ENV])("a slow URL list keeps its existing automa
     writeFileSync(file, original);
 
     const metadata = join(t.browse, `${reading}.json`);
+    const entries = readdirSync(t.browse);
+    const beforeRequests = [...requests];
     chmodSync(metadata, 0o644);
     try {
-      const oversized = await run("0", ["read", "-"], Buffer.from("#".repeat(MAX_STDIN + 1)));
+      const oversized = await run("0", ["read", "-"], Buffer.from(`${site.url}unused\n#` + "#".repeat(MAX_STDIN)));
       expect(oversized.exit).toBe(1);
       expect(JSON.parse(oversized.output).code).toBe("usage");
       expect(statSync(metadata).mode & 0o777).toBe(0o644);
       expect(readFileSync(file, "utf8")).toBe(original);
+      expect(readdirSync(t.browse)).toEqual(entries);
+      expect(requests).toEqual(beforeRequests);
     } finally {
       chmodSync(metadata, 0o600);
     }
-
-    const child = Bun.spawn(args("read", "-"), {
-      cwd: t.root, env: { ...env, ARDIA_AGENT_ID: "0" }, stdin: "pipe", stdout: "pipe", timeout: 15_000,
-    });
+    const dir = openBrowseDir(t.data);
+    const closing = takeLock(`${reading}.log`, dir.fd);
     try {
-      // The prefix exceeds the pipe buffer, so flushing it waits for the child to start reading.
+      expect(typeof closing).toBe("number");
+      const late = await run("0", ["read", "-"], Buffer.from("/unused\n"));
+      expect(late.exit).toBe(1);
+      expect(JSON.parse(late.output).code).toBe("session_busy");
+      expect(readFileSync(file, "utf8")).toBe(original);
+      expect(requests).toEqual(beforeRequests);
+    } finally {
+      close(closing ?? undefined);
+      closeDir(dir);
+    }
+
+    renameSync(metadata, `${metadata}.paused`);
+    const child = waitingRead();
+    try {
+      // The daemon has its liveness lock in this startup window, before metadata is published.
       child.stdin.write(`#${" ".repeat(256 * 1024)}\n`);
       await child.stdin.flush();
       expect(readFileSync(file, "utf8")).toBe(original);
@@ -154,8 +181,38 @@ test.skipIf(!process.env[CHROME_ENV])("a slow URL list keeps its existing automa
       expect(exit, output).toBe(0);
       expect(output).toContain("/relative retained its session.");
     } finally {
+      renameSync(`${metadata}.paused`, metadata);
       if (child.exitCode === null) child.kill();
       await child.exited;
+    }
+
+    // Only the reading session can be evicted while the other entries are starting.
+    const starting = registry();
+    starting.sessions = { [reading]: now, ...Object.fromEntries(Array.from({ length: AUTO_SESSION_CAP - 1 }, (_, i) => [`starting-${i}`, now])) };
+    writeFileSync(file, JSON.stringify(starting));
+    const late = waitingRead();
+    try {
+      late.stdin.write(`#${" ".repeat(256 * 1024)}\n`);
+      await late.stdin.flush();
+      const busy = await run("late", ["session", "list"]);
+      expect(JSON.parse(busy.output).code).toBe("session_limit");
+      await Bun.sleep(START_TIMEOUT_MS + 100);
+      const admitted = await run("late", ["session", "list"]);
+      expect(admitted.exit, admitted.output).toBe(0);
+      expect(Object.keys(registry().evicted)).toContain(reading);
+      const admittedRegistry = readFileSync(file, "utf8");
+      const token = readFileSync(join(t.browse, AUTO_TOKEN), "utf8");
+      late.stdin.write(`#${"#".repeat(MAX_STDIN)}\n`);
+      await late.stdin.flush();
+      late.stdin.end();
+      const [exit, output] = await Promise.all([late.exited, late.stdout.text()]);
+      expect(exit).toBe(1);
+      expect(JSON.parse(output).code).toBe("usage");
+      expect(readFileSync(file, "utf8")).toBe(admittedRegistry);
+      expect(readFileSync(join(t.browse, AUTO_TOKEN), "utf8")).toBe(token);
+    } finally {
+      if (late.exitCode === null) late.kill();
+      await late.exited;
     }
   } finally {
     if (chrome !== null) await run("cleanup", ["--session", "cleanup", "close", "--all"]);

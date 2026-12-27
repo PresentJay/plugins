@@ -12,10 +12,10 @@ import { encodeError } from "./output.ts";
 import type { Secrets } from "../redact.ts";
 import { agentEnv, endpointChoice, endpointKey, envSession, namespaceName, optionsFrom, rootOf, sessionKey, sessionName, sessionOwner, splitUrl, urlsWithSecrets } from "./request.ts";
 import { close, closeDir } from "../privatefs.ts";
-import { autoReadHeld, AUTO_SESSION_CAP, checkSocket, deriveAutoSession, EVICT_TOKEN, holdAutoRead, withoutClaim, withoutSession, NoDaemon, openBrowseDir, osFailure, type Reservation, reservationHolds, resetNotice, settleEviction, type Token, issueToken, useAutoSession, withRegistry } from "./session.ts";
+import { autoReadHeld, AUTO_SESSION_CAP, checkSocket, deriveAutoSession, EVICT_TOKEN, holdAutoRead, lockAutoRead, withoutClaim, withoutSession, NoDaemon, openBrowseDir, osFailure, type Reservation, reservationHolds, resetNotice, settleEviction, type Token, issueToken, useAutoSession, withRegistry } from "./session.ts";
 import { lockHeld } from "./paths.ts";
 import { truthy as argTruthy } from "./args.ts";
-import { awaitDaemon, DaemonDidNotStart, spawnDaemon } from "./daemon/spawn.ts";
+import { awaitDaemon, DaemonDidNotStart, spawnDaemon, START_TIMEOUT_MS } from "./daemon/spawn.ts";
 import { decodeLocale, decodeStdin, pythonStdioErrors, readStdin, stdinState } from "./stdio.ts";
 import { liveSessions, readStdinNote, readStdinUrls, runLocal, scriptSource, servesHere } from "./local.ts";
 import { answerOf, checkCdpFlags, checkCdpParams, daemonErrors, expandScriptPath, localAnswer, readCdpStdin, readsNamedUrls } from "./local-answer.ts";
@@ -303,7 +303,7 @@ function quietly(step: () => void): void {
   } catch {}
 }
 
-async function autoSession(root: string, namespace: string, keySource: string, timeout: Value, call: Call, given: string | null = null, signal?: AbortSignal): Promise<Auto | null> {
+async function autoSession(root: string, namespace: string, keySource: string, timeout: Value, call: Call, given: string | null = null, signal?: AbortSignal, readingStdin = false): Promise<Auto | null> {
   if (signal?.aborted) throw new BrowseError("cancelled", 130, "interrupted");
   const id = given ?? deriveAutoSession(process.cwd());
   if (id === null) return null;
@@ -315,6 +315,12 @@ async function autoSession(root: string, namespace: string, keySource: string, t
     const live = (key: string) => lockHeld(`${key}.lock`, dir.fd);
     try {
       used = registryIn(root, (registry) => {
+        if (readingStdin) {
+          // The closer takes its exclusive lock under the same registry lock.
+          const read = lockAutoRead(dir.fd, daemonKey, false);
+          if (read === null) throw new BrowseError("This automatic session is being closed to make room; try again", 1, "session_busy");
+          close(read);
+        }
         const next = useAutoSession(registry, daemonKey, now(), live, AUTO_SESSION_CAP, () => issueToken(dir.fd, now()), (key) => autoReadHeld(dir.fd, key));
         return { registry: next.pending ? null : next.registry, value: { reset: next.reset, evict: next.evict, overCap: next.overCap, pending: next.pending, claim: next.claim } };
       });
@@ -398,6 +404,11 @@ export async function roundTrip(found: Found, rest: string[], secrets: Secrets, 
   const useAuto = autoSessionsOn(found) && (command === "session" || !servesHere(command, rest.slice(1)));
   let readSession: string | null = null;
   let readHold: number | undefined;
+  let readTimer: ReturnType<typeof setTimeout> | undefined;
+  const releaseRead = () => {
+    close(readHold);
+    readHold = undefined;
+  };
   let auto: Auto | null = null;
   try {
     if (daemonRead) {
@@ -406,12 +417,14 @@ export async function roundTrip(found: Found, rest: string[], secrets: Secrets, 
         if (!useAuto) return;
         readSession = deriveAutoSession(process.cwd());
         readHold = holdAutoRead(root, sessionKey(namespace, keySource, readSession));
+        if (readHold !== undefined) readTimer = setTimeout(releaseRead, START_TIMEOUT_MS);
       }), Object.fromEntries(options));
       if (stdin instanceof Map) return stdin;
     }
-    if (useAuto) auto = await autoSession(root, namespace, keySource, timeout, call, readSession);
+    if (useAuto) auto = await autoSession(root, namespace, keySource, timeout, call, readSession, undefined, readSession !== null);
   } finally {
-    close(readHold);
+    clearTimeout(readTimer);
+    releaseRead();
   }
   if (auto !== null) session = auto.session;
   options.set("_session", session);

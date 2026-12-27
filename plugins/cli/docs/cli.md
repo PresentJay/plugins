@@ -1117,7 +1117,8 @@ shares it between them (`readpages.pages_cap`): research reads of 8 to 12 pages 
 characters each.
 
 With `read --stdin` or `read -`, split URL lists longer than 1,048,576 characters into smaller lists. An oversized list
-returns a usage error before reading any of its URLs.
+returns a usage error before reading any of its URLs. Browser reads protect an existing automatic session from
+eviction for up to 15 seconds while waiting for the list. The command can keep reading stdin after that window.
 
 ### Site menus
 
