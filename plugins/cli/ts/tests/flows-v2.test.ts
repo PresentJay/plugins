@@ -301,6 +301,16 @@ describe("flow save v2", () => {
     validate(flow);
   });
 
+  test("a captured name does not make a generated CSS selector replayable", () => {
+    const steps = recordedSteps("");
+    steps[2]!.command = steps[2]!.replay = ["click", "#ember123"];
+    Object.assign(steps[2]!, { buttonFingerprint: { role: "button", name: "Reveal details", exact: true } });
+    const [flow] = buildFlow("details", steps as never, {}, null, null, "", [], true);
+    expect(flow["steps"][2]).toMatchObject({ command: ["click", "#ember123"] });
+    expect(flow["steps"][2]["action"]).toBeUndefined();
+    validate(flow);
+  });
+
   test("a captured button replays once after an ID change and refuses ambiguity or name drift", async () => {
     const url = "https://shop.example.com/";
     const button = (id: number, name: string) => ({ backendDOMNodeId: id, role: { value: "button" }, name: { value: name } });

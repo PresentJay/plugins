@@ -295,7 +295,8 @@ export async function findRole(
     return [element, shown, nodeName];
   }
   if (resolved.length === 0) {
-    const seen = name === null || fingerprint ? null : await byVisibleText(ctx, page, frame, role, shown, name, exact, null, nodes, scope);
+    if (fingerprint) throw new BrowseError("No button matches the recorded accessible name", null, "not_found");
+    const seen = name === null ? null : await byVisibleText(ctx, page, frame, role, shown, name, exact, null, nodes, scope);
     if (seen !== null) return seen;
     throw await miss();
   }

@@ -1167,8 +1167,9 @@ export async function click(
           if (!el.isConnected || ardiaBrowse.hitTest(el, x, y) !== null ||
               (el.labels?.length && !el.contains(el.getRootNode().elementFromPoint(x, y)))) return false;
           if (commit) {
-            if (typeof el.click !== "function" || el.matches(":disabled")) return false;
-            el.click();
+            if (el.matches(":disabled")) return false;
+            if (typeof el.click === "function") el.click();
+            else el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, composed: true, view: window }));
           }
           return true;
         }`, [element, roundCoordinate(x), roundCoordinate(y), commit], { frame: element.frame, read: !commit });

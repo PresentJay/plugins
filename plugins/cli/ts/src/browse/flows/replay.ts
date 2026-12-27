@@ -196,6 +196,7 @@ export async function replay(
   const outcomes: StepOutcome[] = [];
   const episodes: Episode[] = [];
   for (const step of steps) {
+    const capturedButton = usesCapturedButton(step);
     const url = driver.url();
     const result = await replayStep(driver, step, values, secrets, options);
     const { candidate, ...kept } = result;
@@ -215,15 +216,18 @@ export async function replay(
       fingerprint: action?.fingerprint ?? null,
       tried: kept.attempts,
     };
-    const primaryFingerprint = kept.tier === "fingerprint" && usesCapturedButton(step);
+    const primaryFingerprint = kept.tier === "fingerprint" && capturedButton;
     if (kept.ok && kept.tier !== null && kept.tier !== "selector" && kept.tier !== "command" && !primaryFingerprint) episodes.push({ kind: "healed", ...base });
     if (!kept.ok) {
       let snapshot = "";
-      try {
-        snapshot = clip(redact(await driver.snapshot()), SNAPSHOT_LIMIT);
-      } catch (error) {
-        if (error instanceof ConnectionLost) throw error;
-        if (!(error instanceof BrowseError)) throw error;
+      // A newly exposed accessible name can include a password the replay does not know.
+      if (!capturedButton) {
+        try {
+          snapshot = clip(redact(await driver.snapshot()), SNAPSHOT_LIMIT);
+        } catch (error) {
+          if (error instanceof ConnectionLost) throw error;
+          if (!(error instanceof BrowseError)) throw error;
+        }
       }
       for (const secret of secrets) if (secret) snapshot = snapshot.replaceAll(secret, REDACTED);
       episodes.push({ kind: "fallback", ...base, ...(kept.fatal ? { fatal: kept.fatal } : {}), snapshot });

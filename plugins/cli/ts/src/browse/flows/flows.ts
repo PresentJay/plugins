@@ -450,12 +450,14 @@ export function buildFlow(
   }
   const runValues = values.map(([, value]) => value);
   const recordedAction = (step: Step, argv: string[]): Action | null => {
+    const action = actionFromReplay(argv);
     const fingerprint = step.buttonFingerprint;
-    if (fingerprint?.exact === true && argv.length === 2 && argv[0] === "click" && maskedPart(fingerprint.name, {}, secrets, values) === fingerprint.name &&
+    if (fingerprint?.exact === true && argv.length === 2 && argv[0] === "click" && action?.candidates.length &&
+        maskedPart(fingerprint.name, {}, secrets, values) === fingerprint.name &&
         hardcodedValue(fingerprint.name, runValues) === null) {
       return { type: "click", intent: intentOf("click", fingerprint, []), candidates: [], fingerprint, recorded_selector: argv[1] as string };
     }
-    return actionFromReplay(argv);
+    return action;
   };
   const actionMode = withActions && steps.some((step) => isElementAction(recordedAction(step, step.replay ?? step.command)));
   if (requests.length === 0 && !actionMode) {
@@ -976,7 +978,7 @@ function heal(root: string, args: string[], pageUrl: string | null): Result {
   const stuck = episodes.filter((episode) => episode.kind === "fallback");
   if (stuck.length > 0) {
     const last = stuck.at(-1) as (typeof stuck)[number];
-    lines.push(`→ step ${last.seq} needs a new locator: ardia browse flow heal ${name} --step ${last.seq} --selector '<css>' (or --role <role> --name <name>); --json has each failure's snapshot`);
+    lines.push(`→ step ${last.seq} needs a new locator: ardia browse flow heal ${name} --step ${last.seq} --selector '<css>' (or --role <role> --name <name>); --json has the saved failure details`);
   }
   return new Result({ flow: name, site, episodes, proposals: changes }, lines.join("\n"), true);
 }

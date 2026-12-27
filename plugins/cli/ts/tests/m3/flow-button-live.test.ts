@@ -3,6 +3,7 @@ import type { ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { episodesFile } from "../../src/browse/flows/episodes.ts";
 import { PROGRAM } from "./daemon-helpers.ts";
 import { CHROME_ENV, launchChrome, stop } from "./harness/infra.ts";
 
@@ -221,6 +222,37 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
     expect((await ok("eval", "inputs")).result).toEqual({ target: 1, overlay: 1, escape: 0 });
     expect(guarded).toEqual({ status: 1, code: "covered", inputs: { target: 0, overlay: 0, escape: 0 } });
     expect(answer.error).toContain("its recorded button is covered");
+  });
+
+  test("exact replay clicks a verified SVG button once", async () => {
+    const svg = (id: string) => `<svg id="${id}" role="button" aria-label="${name}" width="100" height="40"
+      onclick="document.querySelector('#count').textContent++"><rect width="100" height="40"/></svg>`;
+    buttons = svg("svg-button");
+    await ok("open", url);
+    await ok("click", "#svg-button");
+    await ok("flow", "save", "svg-button", "--actions");
+    const { flow } = await ok("flow", "show", "svg-button");
+    expect(flow.steps.at(-1).action.fingerprint).toEqual({ role: "button", name, exact: true });
+    buttons = svg("svg-button-new");
+    await ok("flow", "run", "svg-button", "--yes");
+    expect((await ok("get", "text", "#count")).text).toBe("1");
+  });
+
+  test("an exact replay miss keeps live password echoes out of diagnostics and saved episodes", async () => {
+    buttons = '<button id="details">Reveal details</button>';
+    await ok("open", url);
+    await ok("click", "#details");
+    const saved = await ok("flow", "save", "private-miss", "--actions");
+    buttons = `<input type="password" value="${secret}"><button id="details">Reveal ${secret}</button>`;
+    const result = await browse("flow", "run", "private-miss", "--yes");
+    expect(result.status).toBe(1);
+    expect(result.answer.data.steps.at(-1).attempts).toEqual([
+      expect.objectContaining({ tier: "fingerprint", code: "not_found" }),
+    ]);
+    expect((await ok("get", "text", "#count")).text).toBe("0");
+    const episodes = fs.readFileSync(path.join(path.dirname(saved.path), episodesFile("private-miss")), "utf8");
+    expect(result.output.includes(secret)).toBe(false);
+    expect(episodes.includes(secret)).toBe(false);
   });
 
   test("a missing non-exact link keeps the generic replay error", async () => {

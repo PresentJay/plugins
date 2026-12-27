@@ -313,7 +313,7 @@ export async function replayFlow(ctx: Ctx, root: string, flow: Json, values: Rec
       : "its selectors, an Escape retry and its role and name all missed");
     throw new BrowseError(
       `${flow["name"]} stopped at step ${last?.seq} (${last?.intent}): ${why}. ` +
-        `The page as it was is kept: \`ardia browse flow heal ${flow["name"]}\` shows it and how to fix the step\n${lines.join("\n")}`,
+        `\`ardia browse flow heal ${flow["name"]}\` shows the failed step and how to supply a new locator\n${lines.join("\n")}`,
       { ...data, episode: report.episodes.at(-1) ?? null },
       "flow_step_failed",
     );
