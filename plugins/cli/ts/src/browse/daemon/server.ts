@@ -265,7 +265,7 @@ export class Daemon {
       });
     } catch (error) {
       if (codeOf(error) === "EEXIST") throw error;
-      // Publish without registry access and disable automatic closure.
+      // Publish without registry access. The first reservation seen after recovery may predate this listener.
       this.reservationAtPublish = null;
       publish();
     }
@@ -1349,11 +1349,15 @@ export class Daemon {
 
   private lockForEviction(token: unknown): number | null {
     try {
-      return withRegistry({ fd: this.dirFd }, (registry) => ({
-        registry: null,
-        value: this.reservationAtPublish !== null && reservationHolds(registry, this.key, token) && registry.reserved?.[this.key] !== this.reservationAtPublish
-          ? lockAutoRead(this.dirFd, this.key, true) ?? null : null,
-      }));
+      return withRegistry({ fd: this.dirFd }, (registry) => {
+        const reserved = registry.reserved?.[this.key];
+        if (this.reservationAtPublish === null && reserved !== undefined) this.reservationAtPublish = reserved;
+        return {
+          registry: null,
+          value: reservationHolds(registry, this.key, token) && reserved !== this.reservationAtPublish
+            ? lockAutoRead(this.dirFd, this.key, true) ?? null : null,
+        };
+      });
     } catch {
       return null;
     }

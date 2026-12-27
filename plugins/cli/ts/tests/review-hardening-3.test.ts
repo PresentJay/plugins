@@ -12,11 +12,11 @@ import { Daemon } from "../src/browse/daemon/server.ts";
 import { closeFd } from "../src/browse/paths.ts";
 import { MASKED, maskEchoes } from "../src/browse/snapshot/mask.ts";
 import { Node } from "../src/browse/snapshot/tree.ts";
-import { AUTO_LOCK, EVICT_TOKEN, holdAutoRead, openBrowseDir, withRegistry } from "../src/browse/session.ts";
+import { AUTO_LOCK, EVICT_TOKEN, holdAutoRead, openBrowseDir, withRegistry, writeRegistry } from "../src/browse/session.ts";
 import { dumps } from "../src/json.ts";
 import { addVaultSecret, clearSecrets, redact, redactJson } from "../src/redact.ts";
 import { save as saveOut } from "../src/browse/outfile.ts";
-import { config, quietWatchdog, raw, type Scratch, scratch, socketFile, start } from "./m3/daemon-helpers.ts";
+import { config, keyOf, quietWatchdog, raw, type Scratch, scratch, socketFile, start } from "./m3/daemon-helpers.ts";
 import { stop } from "./m3/harness/infra.ts";
 
 setDefaultTimeout(30_000);
@@ -146,13 +146,31 @@ describe("an eviction close checks its reservation inside the daemon", () => {
     }
   });
 
-  test("a session can start with an inaccessible automatic registry lock", async () => {
+  test("a session started without registry access refuses the first reservation and can be evicted after the registry recovers", async () => {
     const found = scratch();
     made.push(found);
-    fs.mkdirSync(found.browse, { mode: 0o700 });
-    fs.mkdirSync(path.join(found.browse, AUTO_LOCK), { mode: 0o700 });
-    const started = await start(found.data, "a-unregistered");
-    await stop(started.spawned.child);
+    const session = "a-unregistered";
+    const key = keyOf(session);
+    const token = Math.trunc(Date.now() / 1000) * 1000 + 42;
+    const dir = openBrowseDir(found.data);
+    let started: Awaited<ReturnType<typeof start>> | undefined;
+    try {
+      const registry = { sessions: { [key]: 1 }, evicted: {}, reserved: { [key]: token } };
+      writeRegistry(dir.fd, registry);
+      const blocked = path.join(found.browse, AUTO_LOCK);
+      fs.mkdirSync(blocked, { mode: 0o700 });
+      started = await start(found.data, session);
+      fs.rmdirSync(blocked);
+
+      const evict = (held: number) => raw(socketFile(found.data, key),
+        JSON.stringify({ argv: ["close"], options: { json: true, [EVICT_TOKEN]: String(held) } }) + "\n");
+      expect(JSON.parse((await evict(token)).text).code).toBe("session_busy");
+      withRegistry(dir, () => ({ registry: { ...registry, reserved: { [key]: token + 1 } }, value: null }));
+      expect(JSON.parse((await evict(token + 1)).text).exit).toBe(0);
+    } finally {
+      closeFd(dir.fd);
+      if (started !== undefined) await stop(started.spawned.child);
+    }
   });
 });
 
