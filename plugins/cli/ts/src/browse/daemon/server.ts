@@ -262,7 +262,7 @@ export class Daemon {
         this.reservationAtPublish = registry.reserved?.[this.key];
         publish();
         return { registry: null, value: undefined };
-      });
+      }, false);
     } catch (error) {
       if (codeOf(error) === "EEXIST") throw error;
       // Publish without registry access. The first reservation seen after recovery may predate this listener.

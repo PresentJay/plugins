@@ -9,7 +9,7 @@ import { withSignal } from "../src/browse/cdp/cancel.ts";
 import { safeCode } from "../src/browse/codes.ts";
 import { parseConfig } from "../src/browse/daemon/config.ts";
 import { Daemon } from "../src/browse/daemon/server.ts";
-import { closeFd } from "../src/browse/paths.ts";
+import { closeFd, takeLock } from "../src/browse/paths.ts";
 import { MASKED, maskEchoes } from "../src/browse/snapshot/mask.ts";
 import { Node } from "../src/browse/snapshot/tree.ts";
 import { AUTO_LOCK, EVICT_TOKEN, holdAutoRead, openBrowseDir, withRegistry, writeRegistry } from "../src/browse/session.ts";
@@ -168,6 +168,24 @@ describe("an eviction close checks its reservation inside the daemon", () => {
       withRegistry(dir, () => ({ registry: { ...registry, reserved: { [key]: token + 1 } }, value: null }));
       expect(JSON.parse((await evict(token + 1)).text).exit).toBe(0);
     } finally {
+      closeFd(dir.fd);
+      if (started !== undefined) await stop(started.spawned.child);
+    }
+  });
+
+  test("an automatic session publishes its socket while another operation holds the registry lock", async () => {
+    const found = scratch();
+    made.push(found);
+    const dir = openBrowseDir(found.data);
+    let held: number | null = null;
+    let started: Awaited<ReturnType<typeof start>> | undefined;
+    try {
+      held = takeLock(AUTO_LOCK, dir.fd);
+      expect(typeof held).toBe("number");
+      started = await start(found.data, "a-registry-held");
+      expect(fs.existsSync(socketFile(found.data, started.key))).toBe(true);
+    } finally {
+      if (held !== null) closeFd(held);
       closeFd(dir.fd);
       if (started !== undefined) await stop(started.spawned.child);
     }

@@ -335,10 +335,10 @@ export function writeRegistry(dir: number, registry: AutoRegistry): void {
 export const AUTO_LOCK = ".auto-sessions.lock";
 export const STARTING_GRACE = 120;
 
-export function withRegistry<T>(dir: Dir, change: (registry: AutoRegistry) => { registry: AutoRegistry | null; value: T }): T {
+export function withRegistry<T>(dir: Dir, change: (registry: AutoRegistry) => { registry: AutoRegistry | null; value: T }, wait = true): T {
   const fd = openPrivateFile(AUTO_LOCK, dir, O_RDWR | O_CREAT);
   try {
-    flock(fd, true, true);
+    if (!flock(fd, true, wait)) throw new BrowseError("The automatic session registry is busy", 1, "session_busy");
     const { registry, value } = change(readRegistry(dir.fd));
     if (registry !== null) writeRegistry(dir.fd, registry);
     return value;
