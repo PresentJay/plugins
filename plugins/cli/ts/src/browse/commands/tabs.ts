@@ -6,13 +6,14 @@ import { Result } from "../daemon/render.ts";
 import { flag } from "../metrics.ts";
 import { formatG } from "../../util/numbers.ts";
 import { appCall, appTabMap, ControlRefused, isErrorPageUrl, listedAppTab, notReached, tabsInProfile, WINDOWS_TIMEOUT } from "../state/apptabs.ts";
-import { type Element, type Page } from "../state/page.ts";
+import { type Element, type Page, quiet } from "../state/page.ts";
 import { type State, type TabRow } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
 import { monotonic } from "../state/wait.ts";
 import { describeRedirect, firstPageOf, newTab, offscreenNote, pageTitle, PROFILE_NEEDS_NAME, showTab } from "./core.ts";
 import { Ctx, wantsShow } from "./ctx.ts";
 import { whileInFront } from "../state/front.ts";
+import { TimedOut, within } from "../changes/observe.ts";
 import { register } from "./index.ts";
 import { need, normalizeUrl, parse } from "./parse.ts";
 import { openingTab } from "./opening.ts";
@@ -80,6 +81,7 @@ export const TAB_FLAGS = { "--label": "value", "--show": "bool", "--background":
 const CLONE_ONLY = ["tab", "foreground", "fresh"];
 export const CLONE_WAIT = 3.0;
 export const CLONE_POLL = 0.1;
+const CLONE_GRACE = 1.0;
 const CLOSED = "so the copy was closed";
 
 export function cloneParams(options: Record<string, unknown>, session: string): Record<string, unknown> {
@@ -129,40 +131,68 @@ export async function copyTarget(
 ): Promise<CopyWait> {
   const { preserved, timeout, now = monotonic, pause = sleep } = options;
   const began = now();
+  const last = began + (preserved ? Math.max(CLONE_WAIT, timeout) : timeout);
   let loadedBy = began;
+  let loading = false;
   for (;;) {
-    await state.refreshTargets();
-    let row: Record<string, unknown> | undefined;
-    const seen = await appTabMap(state, undefined, (rows) => (row = rows.find((one) => one.id === clone))).catch((error: unknown) => {
+    const left = () => Math.max(0, last - now());
+    if (left() > 0) {
+      await state.refreshTargets(left()).catch((error: unknown) => {
+        if (!quiet(error)) throw error;
+      });
+    }
+    const seen = await appTabMap(state, Math.min(WINDOWS_TIMEOUT * 2, left()), (rows) => {
+      const row = rows.find((one) => one.id === clone);
+      loading = !preserved && row !== undefined && typeof row["targetId"] !== "string" && !isErrorPageUrl(row["url"]);
+    }).catch((error: unknown) => {
       if (error instanceof Cancelled) throw error;
       return new Map<string, string>();
     });
     const at = now();
     for (const [target, app] of seen) if (app === clone) return { target, waited: at - began, loading: false };
-    const loading = !preserved && row !== undefined && typeof row["targetId"] !== "string" && !isErrorPageUrl(row["url"]);
     if (loading) loadedBy = at;
-    const until = preserved ? began + CLONE_WAIT : Math.min(began + timeout, loading ? Number.POSITIVE_INFINITY : loadedBy + CLONE_WAIT);
+    const until = preserved ? began + CLONE_WAIT : loading ? last : Math.min(last, loadedBy + CLONE_WAIT);
     if (at >= until) return { target: null, waited: at - began, loading };
     await pause(Math.min(CLONE_POLL, until - at));
+    const woke = now();
+    if (woke >= last) return { target: null, waited: woke - began, loading };
   }
 }
 
-type Copied = { target: string; note: string | null } | { target: null; problem: string };
+type Landed = { url: string; title: string; redirect: ReturnType<typeof describeRedirect> };
 
-async function usableCopy(ctx: Ctx, clone: string, loadsItself: boolean): Promise<Copied> {
+async function titleOf(state: State, target: string, left: number): Promise<string> {
+  try {
+    if (left > 0) await state.refreshTargets(Math.min(left, WINDOWS_TIMEOUT));
+  } catch (error) {
+    if (!quiet(error)) throw error;
+  }
+  return String(state.targetInfos.get(target)?.["title"] ?? "");
+}
+
+type Copied = { target: string; note: string | null; landed: Landed | null } | { target: null; problem: string };
+
+async function usableCopy(ctx: Ctx, clone: string, requested: string | null): Promise<Copied> {
+  const loadsItself = requested !== null;
   const { state, timeout } = ctx;
   const began = monotonic();
   const { target, waited, loading } = await copyTarget(state, clone, { preserved: !loadsItself, timeout });
   const late = (seconds: number) => `the copy's page was still loading after ${formatG(Math.round(seconds))}s`;
   if (target === null) return { target, problem: loading ? late(waited) : `this session couldn't reach the copy's page within ${formatG(Math.round(waited))}s` };
-  if (!loadsItself) return { target, note: null };
+  if (!loadsItself) return { target, note: null, landed: null };
+  const inTime = <T>(work: Promise<T>) => within(work, Math.max(0, began + timeout + CLONE_GRACE - monotonic()));
   state.tabOpening(target);
   try {
-    const page = await state.page(target);
-    return { target, note: await firstPageOf(page, Math.max(0, timeout - (monotonic() - began)), timeout) };
+    const page = await inTime(state.page(target));
+    const note = await inTime(firstPageOf(page, Math.max(0, timeout - (monotonic() - began)), timeout));
+    const url = page.url;
+    const redirect = describeRedirect(requested, url);
+    const title = redirect === null ? "" : await titleOf(state, target, timeout - (monotonic() - began));
+    return { target, note, landed: { url, title, redirect } };
   } catch (error) {
     state.tabOpenFailed(target);
     state.forgetTarget(target);
+    if (error instanceof TimedOut) return { target: null, problem: late(timeout) };
     if (!(error instanceof BrowseError) || (error.code !== "timeout" && error.code !== "navigation_failed")) throw error;
     return { target: null, problem: error.code === "timeout" ? late(timeout) : "the copy's page failed to load" };
   }
@@ -233,7 +263,7 @@ async function cloneTab(ctx: Ctx, options: Record<string, unknown>): Promise<Res
   const loadsItself = reply["preserved"] !== true && !["", "about:blank"].includes(String(reply["url"] ?? ""));
   let copy: Copied = { target: null, problem: "Ardia named no copy" };
   try {
-    if (clone !== "") copy = await usableCopy(ctx, clone, loadsItself);
+    if (clone !== "") copy = await usableCopy(ctx, clone, loadsItself ? String(reply["url"]) : null);
   } catch (error) {
     await dropInterrupted(ctx, clone, session);
     throw error;
@@ -243,13 +273,24 @@ async function cloneTab(ctx: Ctx, options: Record<string, unknown>): Promise<Res
     const dropped = clone === "" ? "" : `, ${await shield(() => dropUnpairedCopy(ctx, clone, session))}`;
     throw new BrowseError(`Ardia cloned ${String(reply["sourceTabId"])}, but ${copy.problem}${dropped}; the session stays on its current tab`, null, "tab_clone_unpaired");
   }
-  const { target: targetId, note } = copy;
+  const { target: targetId, note, landed } = copy;
+  const url = landed?.url ?? String(reply["url"] ?? "");
+  const redirect = landed?.redirect ?? null;
   ownCopy(ctx, targetId, clone);
   flag("tab_cloned", true);
-  const data = { ...reply, targetId, sessionTab: state.tabId(targetId), ...(note === null ? {} : { stillLoading: true }) };
+  const data = {
+    ...reply,
+    ...(landed === null ? {} : { url }),
+    ...(redirect === null ? {} : { title: landed?.title ?? "", requestedUrl: redirect.requestedUrl, redirected: true }),
+    targetId,
+    sessionTab: state.tabId(targetId),
+    ...(note === null ? {} : { stillLoading: true }),
+  };
   const kept = reply["preserved"] === true ? "with its history, session storage and scroll" : "as a fresh load";
   const where = reply["background"] === false ? "" : " in the background";
-  return new Result(data, `✓ Cloned ${String(reply["sourceTabId"])} into [${state.tabId(targetId)}] ${clone}${where}, ${kept}\n  ${String(reply["url"] ?? "")}${note === null ? "" : `\n${note}`}`);
+  const result = new Result(data, `✓ Cloned ${String(reply["sourceTabId"])} into [${state.tabId(targetId)}] ${clone}${where}, ${kept}\n  ${url}${note === null ? "" : `\n${note}`}`);
+  result.notice = redirect?.notice ?? null;
+  return result;
 }
 
 export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
