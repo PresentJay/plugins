@@ -223,7 +223,7 @@ export function autoSessionsOn(found: Found): boolean {
 
 export type Auto = { session: string; notice: string | null };
 
-async function evictSession(root: string, victim: Reservation, timeout: Value, call: Call, signal?: AbortSignal): Promise<boolean> {
+async function evictSession(root: string, victim: Reservation, timeout: Value, call: Call, signal?: AbortSignal): Promise<boolean | "session_busy"> {
   if (signal?.aborted) return false;
   const socket = await openIfLive(root, victim.id).catch(() => null);
   if (socket === null) return false;
@@ -239,7 +239,9 @@ async function evictSession(root: string, victim: Reservation, timeout: Value, c
   try {
     const options = new Map<string, Value>([[EVICT_TOKEN, String(victim.token)]]);
     const answer = await ask(socket, object([["argv", ["close"]], ["options", options], ["cwd", process.cwd()], ["env", new Map()], ["stdin", null]]), ["close"], timeout, call);
-    return !signal?.aborted && answer.get("exit") === 0n;
+    if (signal?.aborted) return false;
+    if (answer.get("exit") === 0n) return true;
+    return answer.get("code") === "session_busy" ? "session_busy" : false;
   } catch (error) {
     if (signal?.aborted) return false;
     if (!(error instanceof BrowseError)) throw error;
@@ -303,7 +305,7 @@ function quietly(step: () => void): void {
   } catch {}
 }
 
-async function autoSession(root: string, namespace: string, keySource: string, timeout: Value, call: Call, given: string | null = null, signal?: AbortSignal, readingStdin = false): Promise<Auto | null> {
+async function autoSession(root: string, namespace: string, keySource: string, timeout: Value, call: Call, given: string | null = null, signal?: AbortSignal, readingStdin = false, busyVictims = new Set<string>()): Promise<Auto | null> {
   if (signal?.aborted) throw new BrowseError("cancelled", 130, "interrupted");
   const id = given ?? deriveAutoSession(process.cwd());
   if (id === null) return null;
@@ -321,7 +323,8 @@ async function autoSession(root: string, namespace: string, keySource: string, t
           if (read === null) throw new BrowseError("This automatic session is being closed to make room; try again", 1, "session_busy");
           close(read);
         }
-        const next = useAutoSession(registry, daemonKey, now(), live, AUTO_SESSION_CAP, () => issueToken(dir.fd, now()), (key) => autoReadHeld(dir.fd, key));
+        const next = useAutoSession(registry, daemonKey, now(), live, AUTO_SESSION_CAP, () => issueToken(dir.fd, now()),
+          (key) => busyVictims.has(key) || autoReadHeld(dir.fd, key));
         return { registry: next.pending ? null : next.registry, value: { reset: next.reset, evict: next.evict, overCap: next.overCap, pending: next.pending, claim: next.claim } };
       });
     } finally {
@@ -344,25 +347,30 @@ async function autoSession(root: string, namespace: string, keySource: string, t
     if (registryIn(root, (registry) => ({ registry: settleEviction(registry, victim, closed, now()), value: true })) === true) unsettled.delete(victim);
   };
   let admitted = false;
+  let retry = false;
   try {
     let refused = false;
     for (const victim of victims) {
       if (signal?.aborted) throw new BrowseError("cancelled", 130, "interrupted");
       const stillReserved = registryIn(root, (registry) => ({ registry: null, value: reservationHolds(registry, victim.id, victim.token, now()) }));
-      const closed = stillReserved === true && !signal?.aborted && (await evictSession(root, victim, timeout, call, signal));
-      if (!closed) refused = true;
+      const outcome = stillReserved === true && !signal?.aborted && (await evictSession(root, victim, timeout, call, signal));
+      const closed = outcome === true;
+      if (outcome === "session_busy") {
+        busyVictims.add(victim.id);
+        retry = true;
+      } else if (!closed) refused = true;
       unsettled.set(victim, closed);
       settle(victim, closed);
     }
     if (signal?.aborted) throw new BrowseError("cancelled", 130, "interrupted");
-    if (refused) {
+    if (refused || busyVictims.size >= AUTO_SESSION_CAP) {
       throw new BrowseError(
         `All ${AUTO_SESSION_CAP} automatic sessions are open and the least recently used one is still busy, so no new session was started; try again, or name a session with --session`,
         1,
         "session_busy",
       );
     }
-    if (claim !== null) {
+    if (!retry && claim !== null) {
       const kept = registryIn(root, (registry) => (registry.claims?.[daemonKey] === claim ? { registry: withoutClaim(registry, daemonKey, claim), value: true } : { registry: null, value: false }));
       if (kept !== true) {
         throw new BrowseError(
@@ -372,13 +380,18 @@ async function autoSession(root: string, namespace: string, keySource: string, t
         );
       }
     }
-    admitted = true;
+    admitted = !retry;
   } finally {
     for (const [victim, closed] of [...unsettled]) quietly(() => settle(victim, closed));
     if (!admitted && claim !== null) quietly(() => registryIn(root, (registry) => ({ registry: withoutSession(registry, daemonKey, claim), value: null })));
   }
-  call.metrics.set("session_auto", true);
   const reset = used?.reset ?? false;
+  if (retry) {
+    // Replan after releasing this attempt's reservations and claim.
+    const next = await autoSession(root, namespace, keySource, timeout, call, id, signal, readingStdin, busyVictims);
+    if (!reset) return next;
+  }
+  call.metrics.set("session_auto", true);
   if (reset) call.metrics.set("session_reset", true);
   return { session: id, notice: reset ? resetNotice(id) : null };
 }
