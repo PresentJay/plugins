@@ -3,8 +3,7 @@ import { chmodSync, existsSync, readFileSync, readdirSync, renameSync, statSync,
 import { join } from "node:path";
 import { MAX_STDIN } from "../src/browse/read/args.ts";
 import { START_TIMEOUT_MS } from "../src/browse/daemon/spawn.ts";
-import { takeLock } from "../src/browse/paths.ts";
-import { AUTO_REGISTRY, AUTO_SESSION_CAP, AUTO_TOKEN, openBrowseDir } from "../src/browse/session.ts";
+import { AUTO_REGISTRY, AUTO_SESSION_CAP, AUTO_TOKEN, lockAutoRead, openBrowseDir } from "../src/browse/session.ts";
 import { close, closeDir } from "../src/privatefs.ts";
 import { PROGRAM, scratch } from "./m3/daemon-helpers.ts";
 import { CHROME_ENV, launchChrome, stop } from "./m3/harness/infra.ts";
@@ -148,7 +147,7 @@ test.skipIf(!process.env[CHROME_ENV])("a slow URL list keeps its existing automa
       chmodSync(metadata, 0o600);
     }
     const dir = openBrowseDir(t.data);
-    const closing = takeLock(`${reading}.log`, dir.fd);
+    const closing = lockAutoRead(dir.fd, reading, true);
     try {
       expect(typeof closing).toBe("number");
       const late = await run("0", ["read", "-"], Buffer.from("/unused\n"));

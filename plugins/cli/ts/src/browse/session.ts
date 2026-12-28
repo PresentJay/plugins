@@ -91,9 +91,9 @@ export function lockHeld(dir: Dir, key: string): boolean {
   }
 }
 
-function openLockFile(dir: number, name: string): number | undefined {
+function openLockFile(dir: number, name: string, flags = O_RDWR): number | undefined {
   // NFS requires a writable descriptor for an exclusive flock.
-  const fd = openFileAt(dir, name, O_RDWR) ?? undefined;
+  const fd = openFileAt(dir, name, flags) ?? undefined;
   if (fd === undefined) return undefined;
   try {
     const info = fstatSync(fd);
@@ -106,12 +106,12 @@ function openLockFile(dir: number, name: string): number | undefined {
   return undefined;
 }
 
-export function lockAutoRead(dir: number, key: string, exclusive: boolean): number | null | undefined {
-  // Both launchers open the log before the daemon takes its liveness lock.
+export function lockAutoRead(dir: number, key: string, exclusive: boolean, create = false): number | null | undefined {
+  // Keep this lock on a separate file that log cleanup cannot replace.
   let fd: number | undefined;
   try {
-    fd = openLockFile(dir, `${key}.log`);
-    if (fd === undefined || flock(fd, exclusive, false)) return fd;
+    fd = openLockFile(dir, `${key}.read.lock`, create ? O_RDWR | O_CREAT : O_RDWR);
+    if (fd !== undefined && flock(fd, exclusive, false)) return fd;
   } catch (error) {
     close(fd);
     return errnoOf(error) === ENOENT ? undefined : null;

@@ -89,7 +89,6 @@ describe("an eviction close checks its reservation inside the daemon", () => {
       expect(stale[0]).toBe(1);
       expect(stale[1]).toContain('"code":"session_busy"');
       expect(daemon.stopping).toBe(false);
-      fs.writeFileSync(path.join(found.browse, `${daemon.key}.log`), "", { mode: 0o600 });
       const first = holdAutoRead(found.data, daemon.key);
       const second = holdAutoRead(found.data, daemon.key);
       closeFd(first);
@@ -186,6 +185,31 @@ describe("an eviction close checks its reservation inside the daemon", () => {
       expect(fs.existsSync(socketFile(found.data, started.key))).toBe(true);
     } finally {
       if (held !== null) closeFd(held);
+      closeFd(dir.fd);
+      if (started !== undefined) await stop(started.spawned.child);
+    }
+  });
+
+  test.each(["write-only", "removed"])("a daemon with a %s log can still be evicted", async (logState) => {
+    const found = scratch();
+    made.push(found);
+    const session = "a-log-state";
+    const key = keyOf(session);
+    const dir = openBrowseDir(found.data);
+    const log = path.join(found.browse, `${key}.log`);
+    let started: Awaited<ReturnType<typeof start>> | undefined;
+    try {
+      if (logState === "write-only") fs.writeFileSync(log, "", { mode: 0o200 });
+      started = await start(found.data, session);
+      if (logState === "removed") fs.unlinkSync(log);
+      const token = Math.trunc(Date.now() / 1000) * 1000 + 42;
+      withRegistry(dir, (registry) => ({ registry: { ...registry, sessions: { [key]: 1 }, reserved: { [key]: token } }, value: null }));
+      const answer = await raw(socketFile(found.data, key), JSON.stringify({
+        argv: ["close"],
+        options: { json: true, [EVICT_TOKEN]: String(token) },
+      }) + "\n");
+      expect(JSON.parse(answer.text).exit, answer.text).toBe(0);
+    } finally {
       closeFd(dir.fd);
       if (started !== undefined) await stop(started.spawned.child);
     }

@@ -180,6 +180,7 @@ export class Daemon {
     this.key = config.key;
     this.sock = `${this.key}.sock`;
     try {
+      if (config.session.startsWith(`${AUTO_PREFIX}-`)) closeFd(lockAutoRead(this.dirFd, this.key, false, true));
       this.lockFd = takeLock(`${this.key}.lock`, this.dirFd);
     } catch (error) {
       closeFd(this.dirFd);
@@ -1355,7 +1356,7 @@ export class Daemon {
         return {
           registry: null,
           value: reservationHolds(registry, this.key, token) && reserved !== this.reservationAtPublish
-            ? lockAutoRead(this.dirFd, this.key, true) ?? null : null,
+            ? lockAutoRead(this.dirFd, this.key, true, true) ?? null : null,
         };
       });
     } catch {
