@@ -8,7 +8,7 @@ import { Result } from "../daemon/render.ts";
 import { neutralize, stripLoneSurrogates } from "../untrusted.ts";
 import { flag } from "../metrics.ts";
 import { detachedError, type Page, quiet } from "../state/page.ts";
-import { appTabError, appTabTarget, closeAppTab, openProfileTab } from "../state/apptabs.ts";
+import { appTabError, appTabTarget, closeAppTab, isErrorPageUrl, openProfileTab } from "../state/apptabs.ts";
 import { type State, targetScope } from "../state/state.ts";
 import { Front, keepShown, whileInFront } from "../state/front.ts";
 import { monotonic, waitPageEvents } from "../state/wait.ts";
@@ -96,6 +96,37 @@ async function showsContent(page: Page, loader: string): Promise<boolean> {
     throw error;
   }
   return page.loader(page.mainFrame) === loader && Array.isArray(ready) && ["interactive", "complete"].includes(ready[0]) && Number(ready[1]) > 0;
+}
+
+function stillLoadingNote(timeout: number): string {
+  return (
+    `The page hadn't finished loading after ${formatG(timeout)} s (something on it is still loading); ` +
+    "its content so far is here, and `wait --load load` waits for the rest"
+  );
+}
+
+export async function firstPageOf(page: Page, left: number, timeout: number): Promise<string | null> {
+  const blank = () => page.url === "" || page.url === "about:blank";
+  const loaded = async (): Promise<boolean> => {
+    await page.refreshFrames(true);
+    if (blank()) return false;
+    if (isErrorPageUrl(page.url)) throw new BrowseError("The page failed to load", null, "navigation_failed");
+    const loader = page.loader(page.mainFrame);
+    try {
+      const state = await page.call("() => document.readyState", [], { frame: page.mainFrame, read: true });
+      return state === "complete" && page.loader(page.mainFrame) === loader;
+    } catch (error) {
+      if (!quiet(error)) throw error;
+      return false;
+    }
+  };
+  try {
+    await waitPageEvents(page, LOAD_EVENTS, loaded, left, 0.25, "the first page");
+    return null;
+  } catch (error) {
+    if (!(error instanceof BrowseError) || error.code !== "timeout" || blank() || !(await showsContent(page, page.loader(page.mainFrame) ?? ""))) throw error;
+    return stillLoadingNote(timeout);
+  }
 }
 
 export const AD_BLOCKER_NOTE =
@@ -291,9 +322,7 @@ export async function navigate(ctx: Ctx, page: Page, url: string, until = "load"
       } catch (error) {
         if (!(error instanceof BrowseError) || error.code !== "timeout" || until !== "load" || !(await showsContent(page, loader))) throw error;
         flag("open_still_loading", true);
-        ctx.state.loadNote =
-          `The page hadn't finished loading after ${formatG(ctx.timeout)} s (something on it is still loading); ` +
-          "its content so far is here, and `wait --load load` waits for the rest";
+        ctx.state.loadNote = stillLoadingNote(ctx.timeout);
       }
     }
     await ctx.state.reattach(page, url);

@@ -1,14 +1,16 @@
 import { quote } from "../../json.ts";
 import { type Browser } from "../cdp/browser.ts";
-import { Cancelled, shield } from "../cdp/cancel.ts";
+import { Cancelled, currentSignal, shield, sleep, untilCancelled } from "../cdp/cancel.ts";
 import { BrowseError, CdpError, ConnectionLost, OutcomeUnknown, Unreachable, Usage } from "../daemon-errors.ts";
 import { Result } from "../daemon/render.ts";
 import { flag } from "../metrics.ts";
-import { appCall, appTabMap, ControlRefused, listedAppTab, SocketFull, tabsInProfile } from "../state/apptabs.ts";
+import { formatG } from "../../util/numbers.ts";
+import { appCall, appTabMap, ControlRefused, isErrorPageUrl, listedAppTab, SocketFull, tabsInProfile, WINDOWS_TIMEOUT } from "../state/apptabs.ts";
 import { type Element, type Page } from "../state/page.ts";
 import { type State, type TabRow } from "../state/state.ts";
 import * as temptabs from "../state/temptabs.ts";
-import { describeRedirect, newTab, offscreenNote, pageTitle, PROFILE_NEEDS_NAME, showTab } from "./core.ts";
+import { monotonic } from "../state/wait.ts";
+import { describeRedirect, firstPageOf, newTab, offscreenNote, pageTitle, PROFILE_NEEDS_NAME, showTab } from "./core.ts";
 import { Ctx, wantsShow } from "./ctx.ts";
 import { whileInFront } from "../state/front.ts";
 import { register } from "./index.ts";
@@ -76,8 +78,9 @@ export async function closeTab(ctx: Ctx, which: string | undefined, options: { d
 export const TAB_FLAGS = { "--label": "value", "--show": "bool", "--background": "bool", "--profile": "value", "--lean": "bool", "--instant-motion": "bool", "--tab": "value", "--foreground": "bool", "--fresh": "bool" } as const;
 
 const CLONE_ONLY = ["tab", "foreground", "fresh"];
-const CLONE_WAIT_MS = 3000;
-const CLONE_POLL_MS = 100;
+export const CLONE_WAIT = 3.0;
+export const CLONE_POLL = 0.1;
+const CLOSED = "so the copy was closed";
 
 export function cloneParams(options: Record<string, unknown>, session: string): Record<string, unknown> {
   const params: Record<string, unknown> = { background: options["foreground"] !== true, preserveState: options["fresh"] !== true, session };
@@ -116,15 +119,69 @@ async function sourceAppTab(ctx: Ctx, which: string | undefined): Promise<string
   return app;
 }
 
-async function pairedTarget(ctx: Ctx, clone: string): Promise<string | null> {
-  const state = ctx.state;
-  const deadline = performance.now() + CLONE_WAIT_MS;
-  while (performance.now() < deadline) {
+export type CopyWait = { target: string | null; waited: number; loading: boolean };
+
+export async function copyTarget(
+  state: State,
+  clone: string,
+  options: { preserved: boolean; timeout: number; now?: () => number; pause?: (seconds: number) => Promise<void> },
+): Promise<CopyWait> {
+  const { preserved, timeout, now = monotonic, pause = sleep } = options;
+  const began = now();
+  let loadedBy = began;
+  for (;;) {
     await state.refreshTargets();
-    for (const [target, app] of await appTabMap(state).catch(() => new Map<string, string>())) if (app === clone) return target;
-    await new Promise((resolve) => setTimeout(resolve, CLONE_POLL_MS));
+    let row: Record<string, unknown> | undefined;
+    const seen = await appTabMap(state, undefined, (rows) => (row = rows.find((one) => one.id === clone))).catch((error: unknown) => {
+      if (error instanceof Cancelled) throw error;
+      return new Map<string, string>();
+    });
+    const at = now();
+    for (const [target, app] of seen) if (app === clone) return { target, waited: at - began, loading: false };
+    const loading = !preserved && row !== undefined && typeof row["targetId"] !== "string" && !isErrorPageUrl(row["url"]);
+    if (loading) loadedBy = at;
+    const until = preserved ? began + CLONE_WAIT : Math.min(began + timeout, loading ? Number.POSITIVE_INFINITY : loadedBy + CLONE_WAIT);
+    if (at >= until) return { target: null, waited: at - began, loading };
+    await pause(Math.min(CLONE_POLL, until - at));
   }
-  return null;
+}
+
+type Copied = { target: string; note: string | null } | { target: null; problem: string };
+
+async function usableCopy(ctx: Ctx, clone: string, loadsItself: boolean): Promise<Copied> {
+  const { state, timeout } = ctx;
+  const began = monotonic();
+  const { target, waited, loading } = await copyTarget(state, clone, { preserved: !loadsItself, timeout });
+  const late = (seconds: number) => `the copy's page was still loading after ${formatG(Math.round(seconds))}s`;
+  if (target === null) return { target, problem: loading ? late(waited) : `this session couldn't reach the copy's page within ${formatG(Math.round(waited))}s` };
+  if (!loadsItself) return { target, note: null };
+  state.tabOpening(target);
+  try {
+    const page = await state.page(target);
+    return { target, note: await firstPageOf(page, Math.max(0, timeout - (monotonic() - began)), timeout) };
+  } catch (error) {
+    state.tabOpenFailed(target);
+    state.forgetTarget(target);
+    if (!(error instanceof BrowseError) || (error.code !== "timeout" && error.code !== "navigation_failed")) throw error;
+    return { target: null, problem: error.code === "timeout" ? late(timeout) : "the copy's page failed to load" };
+  }
+}
+
+async function dropInterrupted(ctx: Ctx, clone: string, session: string): Promise<void> {
+  await shield(async () => {
+    const dropped = await dropUnpairedCopy(ctx, clone, session);
+    if (dropped !== CLOSED) ctx.state.addNotice(`An interrupted \`tab clone\` made a copy, ${dropped}`);
+  });
+}
+
+function askForCopy(state: State, params: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const signal = currentSignal();
+  const unsent = new AbortController();
+  const stop = () => unsent.abort();
+  signal?.addEventListener("abort", stop, { once: true });
+  if (signal?.aborted) stop();
+  const sent = () => signal?.removeEventListener("abort", stop);
+  return (appCall(state, "tabs.clone", params, WINDOWS_TIMEOUT, unsent.signal, sent) as Promise<Record<string, unknown>>).finally(sent);
 }
 
 function ownCopy(ctx: Ctx, targetId: string, clone: string): void {
@@ -144,7 +201,7 @@ function ownCopy(ctx: Ctx, targetId: string, clone: string): void {
 async function dropUnpairedCopy(ctx: Ctx, clone: string, session: string): Promise<string> {
   try {
     const answer = (await appCall(ctx.state, "tabs.closeClone", { tab: clone, session })) as Record<string, unknown>;
-    return answer["closed"] === true ? "so the copy was closed" : `and the copy ${clone} is still open`;
+    return answer["closed"] === true ? CLOSED : `and the copy ${clone} is still open`;
   } catch (error) {
     return `and closing the copy ${clone} failed (${error instanceof Error ? error.message : String(error)})`;
   }
@@ -156,25 +213,42 @@ async function cloneTab(ctx: Ctx, options: Record<string, unknown>): Promise<Res
   const session = cloneSession(state.config.key || state.session);
   const params = cloneParams({ ...options, tab }, session);
   let reply: Record<string, unknown>;
+  const ask = () => askForCopy(state, params);
+  const cloning = params["background"] === false ? whileInFront(state.config.browseFd, ask) : ask();
   try {
-    const clone = () => appCall(state, "tabs.clone", params);
-    reply = (await (params["background"] === false ? whileInFront(state.config.browseFd, clone) : clone())) as Record<string, unknown>;
+    reply = await untilCancelled(cloning);
   } catch (error) {
+    if (error instanceof Cancelled) {
+      cloning.then(
+        (late) => {
+          if (typeof late["tabId"] === "string") void dropInterrupted(ctx, late["tabId"], session);
+        },
+        () => {},
+      );
+    }
     throw cloneRefusal(error) ?? error;
   }
   const clone = String(reply["tabId"] ?? "");
-  const targetId = clone === "" ? null : await pairedTarget(ctx, clone);
-  if (targetId === null) {
-    flag("tab_clone_unpaired", true);
-    const dropped = clone === "" ? "and Ardia named no copy" : await dropUnpairedCopy(ctx, clone, session);
-    throw new BrowseError(`Ardia cloned ${String(reply["sourceTabId"])}, but this session couldn't reach the copy's page within ${CLONE_WAIT_MS / 1000}s, ${dropped}; the session stays on its current tab`, null, "tab_clone_unpaired");
+  const loadsItself = reply["preserved"] !== true && !["", "about:blank"].includes(String(reply["url"] ?? ""));
+  let copy: Copied = { target: null, problem: "Ardia named no copy" };
+  try {
+    if (clone !== "") copy = await usableCopy(ctx, clone, loadsItself);
+  } catch (error) {
+    await dropInterrupted(ctx, clone, session);
+    throw error;
   }
+  if (copy.target === null) {
+    flag("tab_clone_unpaired", true);
+    const dropped = clone === "" ? "" : `, ${await shield(() => dropUnpairedCopy(ctx, clone, session))}`;
+    throw new BrowseError(`Ardia cloned ${String(reply["sourceTabId"])}, but ${copy.problem}${dropped}; the session stays on its current tab`, null, "tab_clone_unpaired");
+  }
+  const { target: targetId, note } = copy;
   ownCopy(ctx, targetId, clone);
   flag("tab_cloned", true);
-  const data = { ...reply, targetId, sessionTab: state.tabId(targetId) };
+  const data = { ...reply, targetId, sessionTab: state.tabId(targetId), ...(note === null ? {} : { stillLoading: true }) };
   const kept = reply["preserved"] === true ? "with its history, session storage and scroll" : "as a fresh load";
   const where = reply["background"] === false ? "" : " in the background";
-  return new Result(data, `✓ Cloned ${String(reply["sourceTabId"])} into [${state.tabId(targetId)}] ${clone}${where}, ${kept}\n  ${String(reply["url"] ?? "")}`);
+  return new Result(data, `✓ Cloned ${String(reply["sourceTabId"])} into [${state.tabId(targetId)}] ${clone}${where}, ${kept}\n  ${String(reply["url"] ?? "")}${note === null ? "" : `\n${note}`}`);
 }
 
 export async function cmdTab(ctx: Ctx, argv: string[]): Promise<Result> {
