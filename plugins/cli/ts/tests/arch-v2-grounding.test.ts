@@ -239,7 +239,7 @@ describe("role + visible text grounding", () => {
 
     const act = findActions.act;
     findActions.act = async (...args) => {
-      await args[7]?.();
+      await args[7]?.verify();
       throw new Error("the CSS mismatch should have stopped dispatch");
     };
     try {

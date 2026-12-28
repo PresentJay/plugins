@@ -11,6 +11,7 @@ import { monotonic } from "../state/wait.ts";
 import type { Ctx } from "./ctx.ts";
 import { register } from "./index.ts";
 import { findAct } from "../act/find-act.ts";
+import type { VerifiedClick } from "../act/pointer.ts";
 import { need, parse } from "./parse.ts";
 import { frameOrMain } from "./shared.ts";
 import { checkedState, ELEMENT_STATES, elementIs } from "./read.ts";
@@ -31,7 +32,7 @@ const FIND_BACKOFF: readonly number[] = [0.025, 0.05, 0.1, 0.15];
 const TEXT_OF = "(el) => (el.innerText != null ? el.innerText : el.textContent || '').trim()";
 const WORDS = /[\p{L}\p{N}\p{Mn}\p{Mc}\p{Pc}]+/gu;
 
-export type FindAct = (ctx: Ctx, page: Page, element: Element, ref: string, action: string, rest: string[], humanize: boolean, verify?: () => Promise<void>) => Promise<Result>;
+export type FindAct = (ctx: Ctx, page: Page, element: Element, ref: string, action: string, rest: string[], humanize: boolean, verify?: VerifiedClick) => Promise<Result>;
 export const findActions: { act: FindAct } = { act: findAct };
 
 export function findArguments(given: readonly string[], name: string | null): [string, string[], string | null] {
@@ -424,26 +425,33 @@ async function findWith(ctx: Ctx, argv: string[]): Promise<Result> {
     }
   }
   const [element, role, name] = found;
-  const selector = ctx.options["flow_selector"];
+  const givenSelector = ctx.options["flow_selector"];
+  const selector = typeof givenSelector === "string" ? givenSelector : null;
   const verifySelector = async () => {
-    if (typeof selector !== "string") return;
-    const remote = await page.call("(s) => ardiaBrowse.queryAll(s).slice(0, 2)", [selector], { frame, byValue: false, read: true });
-    let matches = await page.elementsFrom(remote, frame, selector, 2);
-    if (matches.length === 0) matches = await pierce.queryAll(page, frame, selector, 2);
+    if (selector === null) return [];
+    const roots = await pierce.shadowRoots(page, frame);
+    const remote = await page.call(`(s, ...roots) => (${pierce.scripts.QUERY_ALL})(s, document, ...roots).slice(0, 2)`,
+      [selector, ...roots], { frame, byValue: false, read: true });
+    const matches = await page.elementsFrom(remote, frame, selector, 2);
     if (matches.length > 1 || (matches[0] !== undefined && matches[0].backendId !== element.backendId)) {
       throw new BrowseError("The recorded CSS selector does not uniquely agree with the button's role and name, so nothing was clicked", null, "ambiguous");
     }
+    return roots;
   };
-  let verify: (() => Promise<void>) | undefined;
+  let verify: VerifiedClick | undefined;
   if (ctx.options["flow_fingerprint"] === true) {
     await verifySelector();
     const loader = page.loader(frame);
-    verify = async () => {
-      const [current] = await findRole(ctx, page, frame, value, wantedName, exact);
-      await verifySelector();
-      if (page.mainFrame !== frame || page.loader(frame) !== loader || current.backendId !== element.backendId) {
-        throw new BrowseError("The recorded button changed while preparing the click", null, "ambiguous");
-      }
+    verify = {
+      selector,
+      verify: async () => {
+        const [current] = await findRole(ctx, page, frame, value, wantedName, exact);
+        const roots = await verifySelector();
+        if (page.mainFrame !== frame || page.loader(frame) !== loader || current.backendId !== element.backendId) {
+          throw new BrowseError("The recorded button changed while preparing the click", null, "ambiguous");
+        }
+        return roots;
+      },
     };
   }
   const action = rest[0] ?? "click";

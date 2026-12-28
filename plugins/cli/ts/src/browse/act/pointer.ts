@@ -42,6 +42,7 @@ const temporaryMetrics = new WeakSet<Page>();
 export type Box = [number, number, number, number];
 export type Point = [number, number, Record<string, unknown>];
 export type Position = [number, number];
+export type VerifiedClick = { selector: string | null; verify: () => Promise<Element[]> };
 
 export function blockerKind(kind: Obstruction): string {
   return kind.replace(/_/gu, "-");
@@ -1103,7 +1104,7 @@ export async function click(
   humanize: boolean,
   count = 1,
   button = "left",
-  beforePress: (() => Promise<void>) | { verify: () => Promise<void> } | null = null,
+  beforePress: (() => Promise<void>) | VerifiedClick | null = null,
   position: Position | null = null,
 ): Promise<void> {
   const pointerOnly = typeof beforePress === "function";
@@ -1162,25 +1163,34 @@ export async function click(
         return;
       }
       const checkPoint = async (commit: boolean) => {
-        await beforePress.verify();
-        const hit = await page.call(`(el, x, y, commit) => {
+        const roots = await beforePress.verify();
+        const hit = await page.call(`(el, x, y, commit, selector, ...roots) => {
           if (!el.isConnected || ardiaBrowse.hitTest(el, x, y) !== null ||
               (el.labels?.length && !el.contains(el.getRootNode().elementFromPoint(x, y)))) return false;
+          if (selector !== null && [document, ...roots].some(root =>
+              ardiaBrowse.queryAll(selector, root).some(match => match !== el))) return false;
           if (commit) {
             if (el.matches(":disabled")) return false;
             if (typeof el.click === "function") el.click();
             else el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, composed: true, view: window }));
           }
           return true;
-        }`, [element, roundCoordinate(x), roundCoordinate(y), commit], { frame: element.frame, read: !commit });
+        }`, [element, roundCoordinate(x), roundCoordinate(y), commit, beforePress.selector, ...roots], { frame: element.frame, read: !commit });
         if (hit !== true) throw new BrowseError("The recorded button can no longer be clicked at that point", null, "ambiguous");
       };
       await checkPoint(false);
       // Chromium only generates a click when the press started with a positive click count.
       await mouse.dispatchButton("mousePressed", which, 0);
       await mouse.dispatchButton("mouseReleased", which, 0);
-      await page.requireVisible();
-      await checkPoint(true);
+      try {
+        await page.requireVisible();
+        await checkPoint(true);
+      } catch (error) {
+        if (error instanceof BrowseError && error.constructor === BrowseError) {
+          throw new BrowseError(`Pointer input may already have affected the page. ${error.text}`, error.data, error.code);
+        }
+        throw error;
+      }
       return;
     }
     if (humanize || count === 1) {

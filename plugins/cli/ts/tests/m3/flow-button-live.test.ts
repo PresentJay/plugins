@@ -126,10 +126,12 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
     const { flow } = await ok("flow", "show", "details");
     const click = flow.steps.at(-1);
 
+    let attemptError: string | undefined;
     const replay = async (markup: string) => {
       buttons = markup;
       const { answer, status } = await browse("flow", "run", "details", "--yes");
       const attempt = answer.data?.steps?.at(-1)?.attempts?.at(-1);
+      attemptError = attempt?.error;
       return {
         status, code: attempt?.code ?? null, tier: attempt?.tier, clicks: (await ok("get", "text", "#count")).text,
         focusChanges: (await ok("eval", "Number(document.body.dataset.focusChanges || 0)")).result,
@@ -147,6 +149,7 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
     const renamedOnFocus = await replay(clipped(renameOnFocus));
     const renamedOnPointerFocus = await replay(`<button id="details" ${renameOnFocus}>Reveal details</button>`);
     const renamedOnDown = await replay(`<button id="details" onmousedown="this.setAttribute('aria-label', 'Other action')">Reveal details</button>`);
+    const afterPressError = attemptError;
     const overlay = '<div id="cover" style="position:fixed;inset:0;z-index:5">Temporary overlay</div>';
     const blockedByOverlay = await replay('<button id="details">Reveal details</button>' + overlay);
     const blockedWithEscapeHandler = await replay('<button id="details">Reveal details</button><button id="copy">Another action</button>' + overlay +
@@ -161,6 +164,13 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
     const missing = await replay('<button id="details" aria-label="A different action">Reveal details</button>');
     const disagreed = await replay('<button id="details">A different action</button><button id="copy">Reveal details</button>');
     const cssAmbiguous = await replay('<button id="details">Reveal details</button><button id="details">A different action</button>');
+    const shadowAmbiguous = await replay(`<button id="details">Reveal details</button><div id="host"></div>
+      <script>document.querySelector("#host").attachShadow({ mode: "closed" }).innerHTML =
+        '<button id="details">Another action</button>';</script>`);
+    expect({ shadowAmbiguous, reportsPress: afterPressError?.includes("Pointer input may already have affected the page") }).toEqual({
+      shadowAmbiguous: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0", focusChanges: 0 },
+      reportsPress: true,
+    });
 
     await ok("open", url);
     const before = loadCount;

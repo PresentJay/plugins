@@ -1519,9 +1519,10 @@ plain rule, and what a rule can't fix is kept as structured data for whoever fix
   different element, or if the exact name is missing or shared by several buttons. With no matching CSS,
   one same-named button can stand in for the original. A unique name cannot establish that the button still
   refers to the same item. Replay checks the target, presses and releases without generating a browser click,
-  then checks again before dispatching a DOM click on that button. The press can trigger focus and pointer
-  handlers before the final check. A successful step reports input delivery only. A page that requires a
-  trusted click may ignore the DOM click, so verify the page state before relying on a changed value.
+  then checks again before dispatching a DOM click on that button. If the last check refuses the click,
+  the error warns that pointer and focus handlers may already have run. A successful step reports input delivery
+  only. A page that requires a trusted click may ignore the DOM click, so verify the page state before relying on
+  a changed value.
   Replay stops if the button is covered or off-screen and reports the obstruction. Failed exact-button steps
   record their attempts without a live snapshot, which could contain page-held secrets.
   To choose a different target, pass an explicit locator to `flow heal`. Newly saved exact button steps

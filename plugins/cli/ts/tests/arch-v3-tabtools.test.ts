@@ -179,7 +179,7 @@ describe("tabs.input CLI integration", () => {
     const element = new Element("F1", "button", 42, "#details");
     const preparations: string[] = [];
     page.call = (async (fn: string) => { preparations.push(fn); }) as Page["call"];
-    await expect(click(page, element, false, 1, "left", { verify: async () => {} }))
+    await expect(click(page, element, false, 1, "left", { selector: null, verify: async () => [] }))
       .rejects.toMatchObject({ code: "tab_hidden" });
     expect(preparations).toEqual([]);
     expect(cdpCalls).toEqual([]);
@@ -201,8 +201,9 @@ describe("tabs.input CLI integration", () => {
         return {};
       }) as Page["call"];
 
-      await expect(click(page, element, false, 1, "left", { verify: async () => {
+      await expect(click(page, element, false, 1, "left", { selector: null, verify: async () => {
         covered = true;
+        return [];
       } })).rejects.toMatchObject({ code: "ambiguous" });
       expect(cdpCalls.filter(({ method }) => method === "Input.dispatchMouseEvent").map(({ params }) => params))
         .toEqual([{ type: "mouseMoved", x: 120, y: 80 }]);
@@ -210,6 +211,26 @@ describe("tabs.input CLI integration", () => {
     } finally {
       await sock.close();
     }
+  });
+
+  test("a guarded click checks the current selector in the same call as activation", async () => {
+    const { page } = makeFakePage(null);
+    const element = new Element("F1", "button", 42, "#details");
+    let clicks = 0;
+    const button = { isConnected: true, matches: () => false, click: () => { clicks += 1; } };
+    const replacement = { isConnected: true };
+    page.call = async (fn, args = []) => {
+      if (fn === PREPARE_ACTION) return { connected: true, box: true, top: [120, 80], width: 800, height: 600 };
+      if (fn.includes("visualViewport")) return 1;
+      if (!fn.includes("ardiaBrowse.hitTest")) return {};
+      const pressReleased = args[3] === true;
+      const browse = { hitTest: () => null, queryAll: () => [pressReleased ? replacement : button] };
+      const check = new Function("ardiaBrowse", "document", `return (${fn});`)(browse, {});
+      return check(button, ...args.slice(1));
+    };
+    await expect(click(page, element, false, 1, "left", { selector: "#details", verify: async () => [] }))
+      .rejects.toMatchObject({ code: "ambiguous", text: expect.stringContaining("Pointer input may already have affected the page") });
+    expect(clicks).toBe(0);
   });
 
   test("stateless clicks, wheel, unmodified keys, and text route natively while down/up, chords, allowNative=false, and OOPIFs stay on CDP", async () => {
