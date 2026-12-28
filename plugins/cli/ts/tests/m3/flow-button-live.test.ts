@@ -4,6 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { episodesFile } from "../../src/browse/flows/episodes.ts";
+import { MAX_ROOTS } from "../../src/browse/state/pierce.ts";
 import { PROGRAM } from "./daemon-helpers.ts";
 import { CHROME_ENV, launchChrome, stop } from "./harness/infra.ts";
 
@@ -167,8 +168,15 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
     const shadowAmbiguous = await replay(`<button id="details">Reveal details</button><div id="host"></div>
       <script>document.querySelector("#host").attachShadow({ mode: "closed" }).innerHTML =
         '<button id="details">Another action</button>';</script>`);
-    expect({ shadowAmbiguous, reportsPress: afterPressError?.includes("Pointer input may already have affected the page") }).toEqual({
+    const incompleteRoots = await replay(`<button id="details">Reveal details</button>
+      <script>for (let index = 0; index <= ${MAX_ROOTS}; index++) {
+        const host = document.body.appendChild(document.createElement("div"));
+        const root = host.attachShadow({ mode: "closed" });
+        if (index === ${MAX_ROOTS}) root.innerHTML = '<button id="details">Another action</button>';
+      }</script>`);
+    expect({ shadowAmbiguous, incompleteRoots, reportsPress: afterPressError?.includes("Pointer input may already have affected the page") }).toEqual({
       shadowAmbiguous: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0", focusChanges: 0 },
+      incompleteRoots: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0", focusChanges: 0 },
       reportsPress: true,
     });
 

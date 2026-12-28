@@ -231,7 +231,9 @@ describe("role + visible text grounding", () => {
     let cssMatch = 5;
     let axReads = 0;
     page.loader = () => "L";
-    page.send = async () => {
+    page.call = async () => ({ objectId: "DOC" });
+    page.send = async (method) => {
+      if (method === "DOM.describeNode") return { node: { nodeType: 9 } };
       if (++axReads === 2) cssMatch = 6;
       return { nodes };
     };
@@ -244,6 +246,7 @@ describe("role + visible text grounding", () => {
     };
     try {
       expect((await failure(() => cmdFind(ctx, ["role", "button", "click", "--name", "Details", "--exact"]))).code).toBe("ambiguous");
+      expect(axReads).toBe(2);
     } finally {
       findActions.act = act;
     }

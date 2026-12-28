@@ -79,10 +79,12 @@ function makeFakePage(dir: string | null, opts: { hidden?: boolean } = {}) {
   page.url = "https://example.test/";
   page.mainFrame = "F1";
   const cdpCalls: { method: string; params: unknown }[] = [];
-  page.send = (async (method: string, params?: unknown) => {
+  page.world = async () => 1;
+  page.send = async (method, params) => {
     cdpCalls.push({ method, params });
+    if (method === "Runtime.evaluate" && params?.["includeCommandLineAPI"]) return { result: { value: true } };
     return {};
-  }) as Page["send"];
+  };
   page.call = (async () => 1) as Page["call"];
   page.hidden = async () => opts.hidden === true;
   state.page = async () => page;
@@ -179,7 +181,7 @@ describe("tabs.input CLI integration", () => {
     const element = new Element("F1", "button", 42, "#details");
     const preparations: string[] = [];
     page.call = (async (fn: string) => { preparations.push(fn); }) as Page["call"];
-    await expect(click(page, element, false, 1, "left", { selector: null, verify: async () => [] }))
+    await expect(click(page, element, false, 1, "left", { selector: null, name: "Details", verify: async () => [] }))
       .rejects.toMatchObject({ code: "tab_hidden" });
     expect(preparations).toEqual([]);
     expect(cdpCalls).toEqual([]);
@@ -201,7 +203,7 @@ describe("tabs.input CLI integration", () => {
         return {};
       }) as Page["call"];
 
-      await expect(click(page, element, false, 1, "left", { selector: null, verify: async () => {
+      await expect(click(page, element, false, 1, "left", { selector: null, name: "Details", verify: async () => {
         covered = true;
         return [];
       } })).rejects.toMatchObject({ code: "ambiguous" });
@@ -225,10 +227,31 @@ describe("tabs.input CLI integration", () => {
       if (!fn.includes("ardiaBrowse.hitTest")) return {};
       const pressReleased = args[3] === true;
       const browse = { hitTest: () => null, queryAll: () => [pressReleased ? replacement : button] };
-      const check = new Function("ardiaBrowse", "document", `return (${fn});`)(browse, {});
+      const check = new Function("ardiaBrowse", "document", "ardiaBrowseMatchesButton", `return (${fn});`)(browse, {}, () => true);
       return check(button, ...args.slice(1));
     };
-    await expect(click(page, element, false, 1, "left", { selector: "#details", verify: async () => [] }))
+    await expect(click(page, element, false, 1, "left", { selector: "#details", name: "Details", verify: async () => [] }))
+      .rejects.toMatchObject({ code: "ambiguous", text: expect.stringContaining("Pointer input may already have affected the page") });
+    expect(clicks).toBe(0);
+  });
+
+  test("a guarded click refuses a button renamed after the final accessibility read", async () => {
+    const { page } = makeFakePage(null);
+    const element = new Element("F1", "button", 42, "#details");
+    let clicks = 0;
+    let name = "Details";
+    const button = { isConnected: true, matches: () => false, click: () => { clicks += 1; } };
+    const browse = { hitTest: () => null, queryAll: () => [button] };
+    page.call = async (fn, args = []) => {
+      if (fn === PREPARE_ACTION) return { connected: true, box: true, top: [120, 80], width: 800, height: 600 };
+      if (fn.includes("visualViewport")) return 1;
+      if (!fn.includes("ardiaBrowse.hitTest")) return {};
+      if (args[3] === true) name = "Another action";
+      const matchesIdentity = (_node: unknown, expected: string) => name === expected;
+      const check = new Function("ardiaBrowse", "document", "ardiaBrowseMatchesButton", `return (${fn});`)(browse, {}, matchesIdentity);
+      return check(button, ...args.slice(1));
+    };
+    await expect(click(page, element, false, 1, "left", { selector: null, name: "Details", verify: async () => [] }))
       .rejects.toMatchObject({ code: "ambiguous", text: expect.stringContaining("Pointer input may already have affected the page") });
     expect(clicks).toBe(0);
   });

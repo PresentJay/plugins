@@ -429,7 +429,7 @@ async function findWith(ctx: Ctx, argv: string[]): Promise<Result> {
   const selector = typeof givenSelector === "string" ? givenSelector : null;
   const verifySelector = async () => {
     if (selector === null) return [];
-    const roots = await pierce.shadowRoots(page, frame);
+    const roots = await pierce.shadowRoots(page, frame, true);
     const remote = await page.call(`(s, ...roots) => (${pierce.scripts.QUERY_ALL})(s, document, ...roots).slice(0, 2)`,
       [selector, ...roots], { frame, byValue: false, read: true });
     const matches = await page.elementsFrom(remote, frame, selector, 2);
@@ -444,6 +444,7 @@ async function findWith(ctx: Ctx, argv: string[]): Promise<Result> {
     const loader = page.loader(frame);
     verify = {
       selector,
+      name,
       verify: async () => {
         const [current] = await findRole(ctx, page, frame, value, wantedName, exact);
         const roots = await verifySelector();

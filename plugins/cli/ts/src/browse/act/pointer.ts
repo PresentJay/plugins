@@ -24,6 +24,7 @@ import { asRecord, clickStateChanged, type Counts, expectInput, mouseButton, ove
 import { type Blocker, blockerPhrase, type CoverAt, findBlocker, noteObstruction, type Obstruction } from "./obstruction.ts";
 import { fixed, formatG } from "../../util/numbers.ts";
 import { rng } from "../../util/mersenne.ts";
+import { SPACE_CLASS } from "../../util/space.ts";
 
 export const CLEANUP_TIMEOUT = 2.0;
 export const LAYOUT_WAIT = 2.0;
@@ -42,7 +43,21 @@ const temporaryMetrics = new WeakSet<Page>();
 export type Box = [number, number, number, number];
 export type Point = [number, number, Record<string, unknown>];
 export type Position = [number, number];
-export type VerifiedClick = { selector: string | null; verify: () => Promise<Element[]> };
+export type VerifiedClick = { selector: string | null; name: string; verify: () => Promise<Element[]> };
+
+// Bind Chromium's computed accessibility checks for use inside the click dispatch.
+const BIND_ACCESSIBLE_BUTTON = `(() => {
+  if (typeof getAccessibleRole !== "function" || typeof getAccessibleName !== "function") return false;
+  const role = getAccessibleRole;
+  const name = getAccessibleName;
+  const spaces = new RegExp(${JSON.stringify(`[${SPACE_CLASS}]+`)});
+  globalThis.ardiaBrowseMatchesButton = (el, expected) => {
+    if (role(el) !== "button") return false;
+    const actual = name(el);
+    return typeof actual === "string" && actual.split(spaces).filter(Boolean).join(" ") === expected;
+  };
+  return true;
+})()`;
 
 export function blockerKind(kind: Obstruction): string {
   return kind.replace(/_/gu, "-");
@@ -1162,20 +1177,30 @@ export async function click(
         await mouse.up(which);
         return;
       }
+      const bound = await page.send("Runtime.evaluate", {
+        expression: BIND_ACCESSIBLE_BUTTON,
+        contextId: await page.world(element.frame),
+        includeCommandLineAPI: true,
+        returnByValue: true,
+      }, { session: page.sessionFor(element.frame) });
+      if (asRecord(bound["result"])["value"] !== true) {
+        throw new BrowseError("The browser could not recheck the recorded button's accessible name at the click point", null, "ambiguous");
+      }
       const checkPoint = async (commit: boolean) => {
         const roots = await beforePress.verify();
-        const hit = await page.call(`(el, x, y, commit, selector, ...roots) => {
+        const hit = await page.call(`(el, x, y, commit, selector, name, ...roots) => {
           if (!el.isConnected || ardiaBrowse.hitTest(el, x, y) !== null ||
               (el.labels?.length && !el.contains(el.getRootNode().elementFromPoint(x, y)))) return false;
           if (selector !== null && [document, ...roots].some(root =>
               ardiaBrowse.queryAll(selector, root).some(match => match !== el))) return false;
+          if (typeof ardiaBrowseMatchesButton !== "function" || !ardiaBrowseMatchesButton(el, name)) return false;
           if (commit) {
             if (el.matches(":disabled")) return false;
             if (typeof el.click === "function") el.click();
             else el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, composed: true, view: window }));
           }
           return true;
-        }`, [element, roundCoordinate(x), roundCoordinate(y), commit, beforePress.selector, ...roots], { frame: element.frame, read: !commit });
+        }`, [element, roundCoordinate(x), roundCoordinate(y), commit, beforePress.selector, beforePress.name, ...roots], { frame: element.frame, read: !commit });
         if (hit !== true) throw new BrowseError("The recorded button can no longer be clicked at that point", null, "ambiguous");
       };
       await checkPoint(false);
