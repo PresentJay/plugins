@@ -22,6 +22,7 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
   const name = "Reveal details";
   const secret = "fixture-only-qvok339";
   let buttons = '<button id="details">Reveal details</button>';
+  let coverShadowButton = false;
   const pin = "4321";
   const oldCLI = process.env["ARDIA_TEST_OLD_FLOW_CLI"];
   const server = Bun.serve({
@@ -29,6 +30,19 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
     port: 0,
     fetch(request) {
       const { pathname } = new URL(request.url);
+      if (pathname === "/shadow-button") return new Response(`<!doctype html><title>Shadow button</title>
+        <div id="host"></div><output id="count">0</output><script>
+          const root = document.querySelector('#host').attachShadow({ mode: 'closed' });
+          root.innerHTML = '<button id="details">Reveal details</button><button hidden>Reveal details</button>'
+            + '<div aria-hidden="true"><button>Reveal details</button></div>';
+          const button = root.querySelector('#details');
+          button.onclick = () => document.querySelector('#count').textContent++;
+          if (${coverShadowButton}) button.addEventListener('pointermove', () => {
+            const cover = document.createElement('div');
+            cover.style = 'position:fixed;inset:0;z-index:5';
+            root.append(cover);
+          }, { once: true });
+        </script>`, { headers: { "Content-Type": "text/html", "Cache-Control": "no-store" } });
       if (pathname === "/secret") return new Response(`<!doctype html><title>Secrets</title>
         <input id="password" type="password" aria-label="Password"
           oninput="document.querySelector('#submit').textContent = 'Reveal ' + this.value">
@@ -209,6 +223,27 @@ describe.skipIf(!process.env[CHROME_ENV])("CSS button action flows in headless C
       disagreed: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0", focusChanges: 0 },
       cssAmbiguous: { status: 1, code: "ambiguous", tier: "fingerprint", clicks: "0", focusChanges: 0 },
     });
+  });
+
+  test("exact replay can click a closed shadow button and refuses an obstruction inside its root", async () => {
+    await ok("open", new URL("/shadow-button", url).href);
+    await ok("click", "#details");
+    expect((await ok("get", "text", "#count")).text).toBe("1");
+    await ok("flow", "save", "shadow-button", "--actions");
+    const { flow } = await ok("flow", "show", "shadow-button");
+    expect(flow.steps.at(-1).action.fingerprint).toEqual({ role: "button", name, exact: true });
+
+    await ok("flow", "run", "shadow-button", "--yes");
+    expect((await ok("get", "text", "#count")).text).toBe("1");
+    coverShadowButton = true;
+    try {
+      const { answer, status } = await browse("flow", "run", "shadow-button", "--yes");
+      expect(status).toBe(1);
+      expect(answer.data.steps.at(-1).attempts.at(-1)).toMatchObject({ code: "ambiguous", tier: "fingerprint" });
+      expect((await ok("get", "text", "#count")).text).toBe("0");
+    } finally {
+      coverShadowButton = false;
+    }
   });
 
   test("exact replay leaves a consent overlay alone when the recorded button is covered", async () => {

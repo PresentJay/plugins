@@ -39,7 +39,7 @@ export function shadowBackends(document: Json, limit = MAX_ROOTS): number[] {
 
 export async function shadowRoots(page: Page, frame: string, requireComplete = false): Promise<Element[]> {
   const incomplete = () => {
-    if (requireComplete) throw new BrowseError("The recorded CSS selector could not be checked in every shadow root", null, "ambiguous");
+    if (requireComplete) throw new BrowseError("The recorded button could not be checked in every shadow root", null, "ambiguous");
     return [];
   };
   const remote = record(await page.call(DOCUMENT, [], { frame, byValue: false, read: true }));

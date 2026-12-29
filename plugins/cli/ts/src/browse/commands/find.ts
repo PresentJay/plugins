@@ -428,8 +428,8 @@ async function findWith(ctx: Ctx, argv: string[]): Promise<Result> {
   const givenSelector = ctx.options["flow_selector"];
   const selector = typeof givenSelector === "string" ? givenSelector : null;
   const verifySelector = async () => {
-    if (selector === null) return [];
     const roots = await pierce.shadowRoots(page, frame, true);
+    if (selector === null) return roots;
     const remote = await page.call(`(s, ...roots) => (${pierce.scripts.QUERY_ALL})(s, document, ...roots).slice(0, 2)`,
       [selector, ...roots], { frame, byValue: false, read: true });
     const matches = await page.elementsFrom(remote, frame, selector, 2);
@@ -440,7 +440,7 @@ async function findWith(ctx: Ctx, argv: string[]): Promise<Result> {
   };
   let verify: VerifiedClick | undefined;
   if (ctx.options["flow_fingerprint"] === true) {
-    await verifySelector();
+    if (selector !== null) await verifySelector();
     const loader = page.loader(frame);
     verify = {
       selector,

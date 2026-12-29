@@ -264,7 +264,8 @@ describe("tabs.input CLI integration", () => {
       if (!fn.includes("ardiaBrowse.hitTest")) return {};
       const pressReleased = args[3] === true;
       const browse = { hitTest: () => null, queryAll: () => [pressReleased ? replacement : button] };
-      const check = new Function("ardiaBrowse", "document", "ardiaBrowseMatchesButton", `return (${fn});`)(browse, {}, () => true);
+      const document = { querySelectorAll: () => [button] };
+      const check = new Function("ardiaBrowse", "document", "ardiaBrowseMatchesButton", `return (${fn});`)(browse, document, () => true);
       return check(button, ...args.slice(1));
     };
     await expect(click(page, element, false, 1, "left", { selector: "#details", name: "Details", verify: async () => [] }))
@@ -272,26 +273,32 @@ describe("tabs.input CLI integration", () => {
     expect(clicks).toBe(0);
   });
 
-  test("a guarded click refuses a button renamed after the final accessibility read", async () => {
-    const { page } = makeFakePage(null);
-    const element = new Element("F1", "button", 42, "#details");
-    let clicks = 0;
-    let name = "Details";
-    const button = { isConnected: true, matches: () => false, click: () => { clicks += 1; } };
-    const browse = { hitTest: () => null, queryAll: () => [button] };
-    page.call = async (fn, args = []) => {
-      if (fn === PREPARE_ACTION) return { connected: true, box: true, top: [120, 80], width: 800, height: 600 };
-      if (fn.includes("visualViewport")) return 1;
-      if (!fn.includes("ardiaBrowse.hitTest")) return {};
-      if (args[3] === true) name = "Another action";
-      const matchesIdentity = (_node: unknown, expected: string) => name === expected;
-      const check = new Function("ardiaBrowse", "document", "ardiaBrowseMatchesButton", `return (${fn});`)(browse, {}, matchesIdentity);
-      return check(button, ...args.slice(1));
-    };
-    await expect(click(page, element, false, 1, "left", { selector: null, name: "Details", verify: async () => [] }))
-      .rejects.toMatchObject({ code: "ambiguous", text: expect.stringContaining("Pointer input may already have affected the page") });
-    expect(clicks).toBe(0);
-  });
+  for (const change of ["renamed", "duplicated"] as const) {
+    test(`a guarded click refuses a button ${change} after the final accessibility read`, async () => {
+      const { page } = makeFakePage(null);
+      const element = new Element("F1", "button", 42, "#details");
+      let clicks = 0;
+      const button = { name: "Details", isConnected: true, matches: () => false, click: () => { clicks += 1; } };
+      const candidates: { name: string }[] = [button];
+      const document = { querySelectorAll: () => candidates };
+      const browse = { hitTest: () => null, queryAll: () => [button] };
+      page.call = async (fn, args = []) => {
+        if (fn === PREPARE_ACTION) return { connected: true, box: true, top: [120, 80], width: 800, height: 600 };
+        if (fn.includes("visualViewport")) return 1;
+        if (!fn.includes("ardiaBrowse.hitTest")) return {};
+        if (args[3] === true) {
+          if (change === "renamed") button.name = "Another action";
+          else candidates.push({ name: "Details" });
+        }
+        const matchesIdentity = (node: { name: string }, expected: string) => node.name === expected;
+        const check = new Function("ardiaBrowse", "document", "ardiaBrowseMatchesButton", `return (${fn});`)(browse, document, matchesIdentity);
+        return check(button, ...args.slice(1));
+      };
+      await expect(click(page, element, false, 1, "left", { selector: "#details", name: "Details", verify: async () => [] }))
+        .rejects.toMatchObject({ code: "ambiguous", text: expect.stringContaining("Pointer input may already have affected the page") });
+      expect(clicks).toBe(0);
+    });
+  }
 
   test("stateless clicks, wheel, unmodified keys, and text route natively while down/up, chords, allowNative=false, and OOPIFs stay on CDP", async () => {
     const sock = await startControlSocket((method, params) => {
