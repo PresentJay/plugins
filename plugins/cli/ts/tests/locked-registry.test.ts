@@ -45,7 +45,7 @@ describe("a tab registry another process keeps locked", () => {
     return registry;
   }
 
-  function stored(): { using: Record<string, { target: string }>; closing: Record<string, unknown>; opened: Record<string, unknown> } {
+  function stored(): { using: Record<string, { target: string }>; closing: Record<string, unknown>; opened: Record<string, { key?: string }> } {
     const file = fs.readdirSync(path.join(root, "Browse")).find((name) => /^tabs-.*\.json$/u.test(name)) as string;
     return JSON.parse(fs.readFileSync(path.join(root, "Browse", file), "utf8"));
   }
@@ -146,6 +146,46 @@ describe("a tab registry another process keeps locked", () => {
     await drain(made);
     expect(made.registry.temporaries(INSTANCE).sort()).toEqual(["ONE", "TWO"]);
     expect(made.mustClose.size).toBe(0);
+  });
+
+  for (const when of ["free", "locked until the shutdown ends"] as const) {
+    test(`a tab another session uses isn't left for closing by a session that ends (registry ${when})`, async () => {
+      const made = state(new FakeBrowser());
+      const other = session("other");
+      for (const target of ["SHARED", "MINE"]) {
+        made.registry.noteOpened(INSTANCE, target);
+        made.mustClose.add(target);
+        made.reservedCloses?.add(target);
+      }
+      other.noteUsing(INSTANCE, "SHARED");
+      if (when !== "free") hold();
+      made.browser = null;
+      await drain(made);
+      if (when !== "free") free();
+      made.registry.forget();
+      expect(made.registry.temporaries(INSTANCE)).toEqual(["MINE"]);
+      other.noteUsing(INSTANCE, "SHARED");
+      expect(() => other.noteUsing(INSTANCE, "MINE")).toThrow("will close it");
+      other.noteUsing(INSTANCE, "SHARED");
+      expect(other.adoptOwned(INSTANCE)).toEqual(["SHARED"]);
+    });
+  }
+
+  test("a tab in use changes hands in one step, whoever its record names", async () => {
+    const made = state(new FakeBrowser());
+    const [other, owner] = [session("other"), session("owner")];
+    made.registry.noteOpened(INSTANCE, "MADE");
+    owner.noteOpened(INSTANCE, "OWNED");
+    for (const target of ["MADE", "LATE", "OWNED"]) {
+      made.mustClose.clear();
+      made.mustClose.add(target);
+      made.reservedCloses?.add(target);
+      other.noteUsing(INSTANCE, target);
+      await drain(made);
+      other.noteUsing(INSTANCE, null);
+    }
+    made.registry.forget();
+    expect(Object.entries(stored().opened).map(([target, one]) => [target, one.key])).toEqual([["MADE", "other"], ["OWNED", "owner"], ["LATE", "other"]]);
   });
 
   test("a lock that frees up only at the very end of the shutdown still gets them written down", async () => {
